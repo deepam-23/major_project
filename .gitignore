@@ -1,0 +1,16 @@
+# Python & Flask project
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+env/
+venv/
+*.egg-info/
+# SQLite DB (re‑generated at runtime)
+*.db
+# Secret / environment files – never commit the real values
+.env
+*.env
+# OS artefacts
+.DS_Store
+Thumbs.db
