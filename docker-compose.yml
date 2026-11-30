@@ -1,0 +1,14 @@
+services:
+  app:
+    build: .
+    ports:
+      - "5000:5000"
+    env_file:
+      - .env
+    environment:
+      APP_ENV: production
+      DATABASE_URL: ${DATABASE_URL:-sqlite:///backend/aiml_digital_twin.db}
+    volumes:
+      - ./backend/aiml_digital_twin.db:/app/backend/aiml_digital_twin.db
+      - ./uploads:/app/uploads
+    restart: unless-stopped

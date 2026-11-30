@@ -5,15 +5,19 @@ from backend.auth import require_role, log_audit
 alumni_bp = Blueprint('alumni', __name__, url_prefix='/api/alumni')
 
 @alumni_bp.route('/profile', methods=['GET'])
-@require_role([UserRole.ALUMNI, UserRole.HOD, UserRole.FACULTY, UserRole.STUDENT])
+@require_role([UserRole.ALUMNI, UserRole.HOD, UserRole.FACULTY])
 def get_alumni_profile():
     user = request.current_user
     alumni_id = request.args.get('alumni_id')
     
-    if alumni_id:
+    if user.role == UserRole.ALUMNI:
+        profile = user.alumni_profile
+        if alumni_id and (not profile or str(profile.id) != alumni_id):
+            return jsonify({'error': 'You can only view your own alumni profile.'}), 403
+    elif alumni_id:
         profile = AlumniProfile.query.get(alumni_id)
     else:
-        profile = user.alumni_profile
+        profile = None
         
     if not profile:
         return jsonify({'error': 'Alumni profile not found.'}), 404
@@ -52,6 +56,7 @@ def update_alumni_profile():
     return jsonify({'success': True, 'message': 'Alumni career details updated and submitted for HOD verification.', 'data': profile.to_dict()})
 
 @alumni_bp.route('/list', methods=['GET'])
+@require_role([UserRole.HOD, UserRole.FACULTY])
 def list_alumni():
     company = request.args.get('company')
     batch = request.args.get('batch')

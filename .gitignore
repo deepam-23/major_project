@@ -8,6 +8,7 @@ venv/
 *.egg-info/
 # SQLite DB (re‑generated at runtime)
 *.db
+backend/backups/
 # Secret / environment files – never commit the real values
 .env
 *.env

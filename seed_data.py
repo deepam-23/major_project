@@ -20,6 +20,15 @@ def run_seed(app=None):
         pwd = hash_password('Password123')
         
         print("Seeding Official BEC AIML Users & Profiles...")
+
+        admin_user = User(
+            email='admin.aiml@becbgk.edu',
+            password_hash=pwd,
+            full_name='AIML Digital Twin Administrator',
+            role=UserRole.ADMIN,
+            is_active=True,
+        )
+        db.session.add(admin_user)
         
         # 1. HOD User - Dr. Bharati M. Reshmi (Associate Professor & Head)
         hod_user = User(

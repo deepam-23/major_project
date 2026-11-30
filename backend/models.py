@@ -13,6 +13,7 @@ class VerificationStatus:
     CORRECTION_REQUIRED = 'Correction Required'
 
 class UserRole:
+    ADMIN = 'Admin'
     HOD = 'HOD'
     FACULTY = 'Faculty'
     STUDENT = 'Student'
@@ -32,6 +33,12 @@ class User(db.Model):
     last_login = db.Column(db.DateTime, nullable=True)
     reset_code = db.Column(db.String(10), nullable=True)
     reset_code_expires = db.Column(db.DateTime, nullable=True)
+    reset_code_hash = db.Column(db.String(64), nullable=True)
+    reset_code_attempts = db.Column(db.Integer, nullable=False, default=0)
+    reset_code_sent_at = db.Column(db.DateTime, nullable=True)
+    login_attempts = db.Column(db.Integer, nullable=False, default=0)
+    locked_until = db.Column(db.DateTime, nullable=True)
+    token_version = db.Column(db.Integer, nullable=False, default=1)
     
     # Relationships
     student_profile = db.relationship('StudentProfile', backref='user', uselist=False, cascade='all, delete-orphan')
@@ -421,6 +428,24 @@ class Placement(db.Model):
             'created_at': self.created_at.isoformat() if self.created_at else None
         }
 
+class PlacementOutcomeStatus(db.Model):
+    __tablename__ = 'placement_outcome_statuses'
+
+    id = db.Column(db.Integer, primary_key=True)
+    outcome_key = db.Column(db.String(20), unique=True, nullable=False, index=True)
+    status = db.Column(db.String(40), nullable=False, default='Reported')
+    updated_by_user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+class PlacementOutcomeVerification(db.Model):
+    __tablename__ = 'placement_outcome_verifications'
+
+    id = db.Column(db.Integer, primary_key=True)
+    outcome_key = db.Column(db.String(20), unique=True, nullable=False, index=True)
+    status = db.Column(db.String(30), nullable=False, default='Unverified')
+    updated_by_user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
 class Event(db.Model):
     __tablename__ = 'events'
     
@@ -679,3 +704,230 @@ class AuditLog(db.Model):
             'ip_address': self.ip_address,
             'created_at': self.created_at.strftime('%d/%m/%Y %I:%M %p') if self.created_at else None
         }
+
+class ProjectShowcase(db.Model):
+    __tablename__ = 'project_showcases'
+
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(db.Integer, db.ForeignKey('projects.id'), nullable=False, unique=True)
+    show_author = db.Column(db.Boolean, nullable=False, default=False)
+    status = db.Column(db.String(30), nullable=False, default=VerificationStatus.SUBMITTED)
+    reviewed_by_user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    reviewed_at = db.Column(db.DateTime, nullable=True)
+    project = db.relationship('Project')
+
+class Opportunity(db.Model):
+    __tablename__ = 'opportunities'
+
+    id = db.Column(db.Integer, primary_key=True)
+    title = db.Column(db.String(150), nullable=False)
+    organization = db.Column(db.String(120), nullable=False)
+    category = db.Column(db.String(40), nullable=False)
+    description = db.Column(db.Text, nullable=False)
+    eligibility = db.Column(db.String(500), nullable=True)
+    deadline = db.Column(db.Date, nullable=True)
+    application_url = db.Column(db.String(500), nullable=True)
+    status = db.Column(db.String(30), nullable=False, default=VerificationStatus.SUBMITTED)
+    created_by_user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+class OpportunityApplication(db.Model):
+    __tablename__ = 'opportunity_applications'
+    __table_args__ = (
+        db.UniqueConstraint('opportunity_id', 'user_id', name='uq_opportunity_application_user'),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    opportunity_id = db.Column(db.Integer, db.ForeignKey('opportunities.id'), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    status = db.Column(db.String(30), nullable=False, default='Applied')
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    opportunity = db.relationship('Opportunity')
+
+class EventRegistration(db.Model):
+    __tablename__ = 'event_registrations'
+    __table_args__ = (
+        db.UniqueConstraint('event_id', 'student_profile_id', name='uq_event_registration_student'),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    event_id = db.Column(db.Integer, db.ForeignKey('events.id'), nullable=False)
+    student_profile_id = db.Column(db.Integer, db.ForeignKey('student_profiles.id'), nullable=False)
+    registered_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    event = db.relationship('Event')
+
+class AlumniMentorProfile(db.Model):
+    __tablename__ = 'alumni_mentor_profiles'
+
+    id = db.Column(db.Integer, primary_key=True)
+    alumni_profile_id = db.Column(db.Integer, db.ForeignKey('alumni_profiles.id'), nullable=False, unique=True)
+    bio = db.Column(db.String(1000), nullable=False)
+    expertise = db.Column(db.String(500), nullable=False)
+    capacity = db.Column(db.Integer, nullable=False, default=3)
+    opted_in = db.Column(db.Boolean, nullable=False, default=True)
+    is_accepting_requests = db.Column(db.Boolean, nullable=False, default=True)
+    status = db.Column(db.String(30), nullable=False, default=VerificationStatus.SUBMITTED)
+    reviewed_by_user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    reviewed_at = db.Column(db.DateTime, nullable=True)
+    alumni_profile = db.relationship('AlumniProfile')
+
+class MentorshipRequest(db.Model):
+    __tablename__ = 'mentorship_requests'
+
+    id = db.Column(db.Integer, primary_key=True)
+    mentor_profile_id = db.Column(db.Integer, db.ForeignKey('alumni_mentor_profiles.id'), nullable=False)
+    student_profile_id = db.Column(db.Integer, db.ForeignKey('student_profiles.id'), nullable=False)
+    topic = db.Column(db.String(150), nullable=False)
+    message = db.Column(db.String(1000), nullable=False)
+    status = db.Column(db.String(30), nullable=False, default='Pending')
+    response = db.Column(db.String(1000), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    mentor_profile = db.relationship('AlumniMentorProfile')
+    student_profile = db.relationship('StudentProfile')
+
+class Course(db.Model):
+    __tablename__ = 'courses'
+
+    id = db.Column(db.Integer, primary_key=True)
+    code = db.Column(db.String(30), nullable=False, unique=True)
+    title = db.Column(db.String(150), nullable=False)
+    semester = db.Column(db.Integer, nullable=False)
+    created_by_user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+
+class CourseOutcome(db.Model):
+    __tablename__ = 'course_outcomes'
+    __table_args__ = (
+        db.UniqueConstraint('course_id', 'code', name='uq_course_outcome_code'),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    course_id = db.Column(db.Integer, db.ForeignKey('courses.id'), nullable=False)
+    code = db.Column(db.String(20), nullable=False)
+    description = db.Column(db.String(1000), nullable=False)
+    course = db.relationship('Course')
+
+class CourseOutcomeMapping(db.Model):
+    __tablename__ = 'course_outcome_mappings'
+    __table_args__ = (
+        db.UniqueConstraint('course_outcome_id', 'po_code', name='uq_course_outcome_po'),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    course_outcome_id = db.Column(db.Integer, db.ForeignKey('course_outcomes.id'), nullable=False)
+    po_code = db.Column(db.String(10), nullable=False)
+
+class CourseOutcomeAttainment(db.Model):
+    __tablename__ = 'course_outcome_attainments'
+    __table_args__ = (
+        db.UniqueConstraint('course_outcome_id', 'academic_term', name='uq_course_outcome_term'),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    course_outcome_id = db.Column(db.Integer, db.ForeignKey('course_outcomes.id'), nullable=False)
+    academic_term = db.Column(db.String(30), nullable=False)
+    attainment_percent = db.Column(db.Float, nullable=False)
+    status = db.Column(db.String(30), nullable=False, default=VerificationStatus.SUBMITTED)
+    submitted_by_user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    reviewed_by_user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    reviewed_at = db.Column(db.DateTime, nullable=True)
+    outcome = db.relationship('CourseOutcome')
+    submitted_by = db.relationship('User', foreign_keys=[submitted_by_user_id])
+
+class LabResource(db.Model):
+    __tablename__ = 'lab_resources'
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(120), nullable=False)
+    location = db.Column(db.String(150), nullable=False)
+    description = db.Column(db.String(500), nullable=True)
+    capacity = db.Column(db.Integer, nullable=False)
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+    created_by_user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+class LabBooking(db.Model):
+    __tablename__ = 'lab_bookings'
+
+    id = db.Column(db.Integer, primary_key=True)
+    resource_id = db.Column(db.Integer, db.ForeignKey('lab_resources.id'), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    purpose = db.Column(db.String(500), nullable=False)
+    starts_at = db.Column(db.DateTime, nullable=False)
+    ends_at = db.Column(db.DateTime, nullable=False)
+    status = db.Column(db.String(30), nullable=False, default='Pending')
+    reviewed_by_user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    reviewed_at = db.Column(db.DateTime, nullable=True)
+    resource = db.relationship('LabResource')
+    user = db.relationship('User', foreign_keys=[user_id])
+
+class SupportTicket(db.Model):
+    __tablename__ = 'support_tickets'
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    category = db.Column(db.String(40), nullable=False)
+    subject = db.Column(db.String(150), nullable=False)
+    description = db.Column(db.String(2000), nullable=False)
+    status = db.Column(db.String(30), nullable=False, default='Open')
+    resolution = db.Column(db.String(1000), nullable=True)
+    assigned_to_user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    user = db.relationship('User', foreign_keys=[user_id])
+
+class SubjectAttendance(db.Model):
+    __tablename__ = 'subject_attendance'
+
+    id = db.Column(db.Integer, primary_key=True)
+    student_profile_id = db.Column(db.Integer, db.ForeignKey('student_profiles.id'), nullable=False)
+    course_code = db.Column(db.String(30), nullable=False)
+    subject_name = db.Column(db.String(150), nullable=False)
+    academic_term = db.Column(db.String(30), nullable=False)
+    conducted_classes = db.Column(db.Integer, nullable=False)
+    attended_classes = db.Column(db.Integer, nullable=False)
+    recorded_by_user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+class TimetableEntry(db.Model):
+    __tablename__ = 'timetable_entries'
+
+    id = db.Column(db.Integer, primary_key=True)
+    semester = db.Column(db.Integer, nullable=False)
+    section = db.Column(db.String(5), nullable=False)
+    day = db.Column(db.String(10), nullable=False)
+    starts_at = db.Column(db.String(5), nullable=False)
+    ends_at = db.Column(db.String(5), nullable=False)
+    course_code = db.Column(db.String(30), nullable=False)
+    course_title = db.Column(db.String(150), nullable=False)
+    room = db.Column(db.String(50), nullable=False)
+    faculty_name = db.Column(db.String(120), nullable=True)
+    created_by_user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+
+class Examination(db.Model):
+    __tablename__ = 'examinations'
+
+    id = db.Column(db.Integer, primary_key=True)
+    title = db.Column(db.String(150), nullable=False)
+    course_code = db.Column(db.String(30), nullable=False)
+    semester = db.Column(db.Integer, nullable=False)
+    exam_date = db.Column(db.String(10), nullable=False)
+    starts_at = db.Column(db.String(5), nullable=False)
+    room = db.Column(db.String(50), nullable=True)
+    created_by_user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+
+class PlacementPreparation(db.Model):
+    __tablename__ = 'placement_preparation'
+
+    id = db.Column(db.Integer, primary_key=True)
+    student_profile_id = db.Column(db.Integer, db.ForeignKey('student_profiles.id'), nullable=False)
+    aptitude = db.Column(db.Integer, nullable=False, default=0)
+    technical = db.Column(db.Integer, nullable=False, default=0)
+    communication = db.Column(db.Integer, nullable=False, default=0)
+    mock_interviews = db.Column(db.Integer, nullable=False, default=0)
+    target_role = db.Column(db.String(120), nullable=True)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)

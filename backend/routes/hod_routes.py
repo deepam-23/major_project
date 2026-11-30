@@ -1,142 +1,280 @@
-from flask import Blueprint, jsonify, request
+import csv
+import io
+from xml.sax.saxutils import escape
+
+from flask import Blueprint, jsonify, request, send_file
 from sqlalchemy import func
 from backend.models import (
     db, User, UserRole, StudentProfile, FacultyProfile, AlumniProfile,
-    Placement, Internship, Project, Certification, Achievement, Event,
+    Placement, PlacementOutcomeStatus, PlacementOutcomeVerification, Internship, Project,
+    Certification, Achievement, Event,
     OnlineClass, Notification, AuditLog, VerificationStatus
 )
-from backend.auth import require_role
+from backend.auth import log_audit, require_role
+from backend.analytics.department_analytics import build_department_snapshot
+from backend.placement_data import placement_outcomes_with_ids, placement_summary
 
 hod_bp = Blueprint('hod', __name__, url_prefix='/api/hod')
+PLACEMENT_STATUSES = [
+    'Reported', 'In Progress', 'Internship', 'Offer Received',
+    'PPO / Full-time', 'Accepted', 'Declined', 'Not Proceeding'
+]
+PLACEMENT_TYPES = [
+    'Full-time offer', 'Internship', 'PPO / upgrade', 'Internship + full-time'
+]
+PLACEMENT_VERIFICATION_STATUSES = ['Unverified', 'Verified', 'Needs Evidence', 'Rejected']
+
+
+def _filtered_placement_outcomes():
+    outcomes = placement_outcomes_with_ids()
+    query = request.args.get('q', '').strip()
+    batch = request.args.get('batch', '').strip()
+    status_filter = request.args.get('status', '').strip()
+    verification_filter = request.args.get('verification_status', '').strip()
+    outcome_type = request.args.get('outcome_type', '').strip()
+
+    if len(query) > 100:
+        return None, 'Search query must be 100 characters or fewer.'
+    if batch and batch not in placement_summary()['batch_counts']:
+        return None, 'Unknown placement batch.'
+    if status_filter and status_filter not in PLACEMENT_STATUSES:
+        return None, 'Unknown placement status.'
+    if verification_filter and verification_filter not in PLACEMENT_VERIFICATION_STATUSES:
+        return None, 'Unknown offer verification status.'
+    if outcome_type and outcome_type not in PLACEMENT_TYPES:
+        return None, 'Unknown placement outcome type.'
+
+    status_rows = {
+        row.outcome_key: row.status
+        for row in PlacementOutcomeStatus.query.all()
+    }
+    verification_rows = {
+        row.outcome_key: row.status
+        for row in PlacementOutcomeVerification.query.all()
+    }
+    for outcome in outcomes:
+        outcome['status'] = status_rows.get(outcome['outcome_id'], 'Reported')
+        outcome['verification_status'] = verification_rows.get(outcome['outcome_id'], 'Unverified')
+
+    if batch:
+        outcomes = [outcome for outcome in outcomes if outcome['batch'] == batch]
+    if status_filter:
+        outcomes = [outcome for outcome in outcomes if outcome['status'] == status_filter]
+    if verification_filter:
+        outcomes = [
+            outcome for outcome in outcomes
+            if outcome['verification_status'] == verification_filter
+        ]
+    if outcome_type:
+        outcomes = [outcome for outcome in outcomes if outcome['outcome_type'] == outcome_type]
+    if query:
+        query_lower = query.casefold()
+        outcomes = [
+            outcome for outcome in outcomes
+            if any(query_lower in str(outcome[key]).casefold()
+                   for key in ('candidate', 'company', 'details'))
+        ]
+    return outcomes, None
+
+
+def _placement_filtered_summary(outcomes):
+    packages = [item['package_lpa'] for item in outcomes if item['package_lpa'] is not None]
+    batch_counts = {}
+    for outcome in outcomes:
+        batch_counts[outcome['batch']] = batch_counts.get(outcome['batch'], 0) + 1
+    return {
+        'total_records': len(outcomes),
+        'confirmed_package_records': len(packages),
+        'verified_records': sum(item['verification_status'] == 'Verified' for item in outcomes),
+        'average_package_lpa': round(sum(packages) / len(packages), 2) if packages else None,
+        'highest_package_lpa': round(max(packages), 2) if packages else None,
+        'batch_counts': batch_counts,
+        'package_distribution': [
+            {'range': '> 8 LPA', 'count': sum(value > 8 for value in packages)},
+            {'range': '5 - 8 LPA', 'count': sum(5 <= value <= 8 for value in packages)},
+            {'range': '< 5 LPA', 'count': sum(value < 5 for value in packages)},
+        ],
+    }
+
+
+@hod_bp.route('/placement-analytics', methods=['GET'])
+@require_role([UserRole.HOD, UserRole.FACULTY])
+def get_placement_analytics():
+    outcomes, error = _filtered_placement_outcomes()
+    if error:
+        return jsonify({'error': error}), 400
+    return jsonify({
+        'success': True,
+        'summary': _placement_filtered_summary(outcomes),
+        'overall_summary': placement_summary(),
+        'statuses': PLACEMENT_STATUSES,
+        'verification_statuses': PLACEMENT_VERIFICATION_STATUSES,
+        'outcome_types': sorted({outcome['outcome_type'] for outcome in placement_outcomes_with_ids()}),
+        'records': outcomes,
+    })
+
+
+@hod_bp.route('/placement-outcomes/<outcome_id>/status', methods=['PATCH'])
+@require_role([UserRole.HOD, UserRole.FACULTY])
+def update_placement_outcome_status(outcome_id):
+    if not any(item['outcome_id'] == outcome_id for item in placement_outcomes_with_ids()):
+        return jsonify({'error': 'Placement outcome not found.'}), 404
+    data = request.get_json(silent=True) or {}
+    status = data.get('status')
+    if status not in PLACEMENT_STATUSES:
+        return jsonify({'error': 'Choose a valid placement status.'}), 400
+
+    outcome_status = PlacementOutcomeStatus.query.filter_by(outcome_key=outcome_id).first()
+    if outcome_status:
+        outcome_status.status = status
+        outcome_status.updated_by_user_id = request.current_user.id
+    else:
+        outcome_status = PlacementOutcomeStatus(
+            outcome_key=outcome_id,
+            status=status,
+            updated_by_user_id=request.current_user.id,
+        )
+        db.session.add(outcome_status)
+    db.session.commit()
+    log_audit(
+        'Update Placement Status',
+        'Placement Outcome',
+        f'{outcome_id} status changed to {status}.',
+    )
+    return jsonify({'success': True, 'outcome_id': outcome_id, 'status': status})
+
+
+@hod_bp.route('/placement-outcomes/<outcome_id>/verification', methods=['PATCH'])
+@require_role([UserRole.HOD, UserRole.FACULTY])
+def update_placement_outcome_verification(outcome_id):
+    if not any(item['outcome_id'] == outcome_id for item in placement_outcomes_with_ids()):
+        return jsonify({'error': 'Placement outcome not found.'}), 404
+    data = request.get_json(silent=True) or {}
+    status = data.get('verification_status')
+    if status not in PLACEMENT_VERIFICATION_STATUSES:
+        return jsonify({'error': 'Choose a valid offer verification status.'}), 400
+
+    verification = PlacementOutcomeVerification.query.filter_by(outcome_key=outcome_id).first()
+    if verification:
+        verification.status = status
+        verification.updated_by_user_id = request.current_user.id
+    else:
+        verification = PlacementOutcomeVerification(
+            outcome_key=outcome_id,
+            status=status,
+            updated_by_user_id=request.current_user.id,
+        )
+        db.session.add(verification)
+    db.session.commit()
+    log_audit(
+        'Update Offer Verification',
+        'Placement Outcome',
+        f'{outcome_id} verification status changed to {status}.',
+    )
+    return jsonify({
+        'success': True,
+        'outcome_id': outcome_id,
+        'verification_status': status,
+    })
+
+
+@hod_bp.route('/placement-analytics.csv', methods=['GET'])
+@require_role([UserRole.HOD, UserRole.FACULTY])
+def export_placement_analytics_csv():
+    outcomes, error = _filtered_placement_outcomes()
+    if error:
+        return jsonify({'error': error}), 400
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow([
+        'Batch', 'Candidate', 'Company', 'Outcome type', 'Details',
+        'Package', 'Status', 'Offer verification',
+    ])
+    for item in outcomes:
+        writer.writerow([
+            item['batch'], item['candidate'], item['company'], item['outcome_type'],
+            item['details'], item['package_display'], item['status'],
+            item['verification_status'],
+        ])
+    return send_file(
+        io.BytesIO(('\ufeff' + buffer.getvalue()).encode('utf-8')),
+        mimetype='text/csv',
+        as_attachment=True,
+        download_name='BEC_AIML_Placement_Analytics.csv',
+    )
+
+
+@hod_bp.route('/placement-analytics.pdf', methods=['GET'])
+@require_role([UserRole.HOD, UserRole.FACULTY])
+def export_placement_analytics_pdf():
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import landscape, letter
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    outcomes, error = _filtered_placement_outcomes()
+    if error:
+        return jsonify({'error': error}), 400
+    summary = _placement_filtered_summary(outcomes)
+    buffer = io.BytesIO()
+    document = SimpleDocTemplate(buffer, pagesize=landscape(letter), rightMargin=28, leftMargin=28)
+    styles = getSampleStyleSheet()
+    cell_style = ParagraphStyle('PlacementCell', parent=styles['BodyText'], fontSize=7, leading=9)
+    story = [
+        Paragraph('BEC AIML Placement & Internship Analytics', styles['Title']),
+        Paragraph(
+            f"{summary['total_records']} records · "
+            f"Average listed package: {summary['average_package_lpa'] or '—'} LPA · "
+            f"Highest listed package: {summary['highest_package_lpa'] or '—'} LPA",
+            styles['Normal'],
+        ),
+        Spacer(1, 12),
+    ]
+    rows = [[Paragraph(f'<b>{heading}</b>', cell_style) for heading in
+             ('Batch', 'Candidate', 'Company', 'Outcome type', 'Details', 'Package', 'Status', 'Verification')]]
+    for item in outcomes:
+        rows.append([
+            Paragraph(escape(str(item[key] or '—').replace('₹', 'INR ')), cell_style)
+            for key in (
+                'batch', 'candidate', 'company', 'outcome_type', 'details',
+                'package_display', 'status', 'verification_status',
+            )
+        ])
+    table = Table(rows, colWidths=[42, 100, 105, 75, 125, 95, 70, 75], repeatRows=1)
+    table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1e40af')),
+        ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+        ('GRID', (0, 0), (-1, -1), 0.4, colors.HexColor('#cbd5e1')),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+        ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#f8fafc')]),
+        ('PADDING', (0, 0), (-1, -1), 5),
+    ]))
+    story.append(table)
+    document.build(story)
+    buffer.seek(0)
+    return send_file(
+        buffer,
+        mimetype='application/pdf',
+        as_attachment=True,
+        download_name='BEC_AIML_Placement_Analytics.pdf',
+    )
 
 @hod_bp.route('/command-center', methods=['GET'])
 @require_role([UserRole.HOD, UserRole.FACULTY])
 def get_command_center_metrics():
-    """Generates complete monitoring metrics for the HOD Command Center."""
-    
-    total_students = StudentProfile.query.count()
-    total_faculty = FacultyProfile.query.count()
-    total_alumni = AlumniProfile.query.count()
-    total_active_users = User.query.filter_by(is_active=True).count()
-    
-    # Placements & Internships
-    verified_placements = Placement.query.filter_by(verification_status=VerificationStatus.APPROVED).count()
-    # Placement % among 7th & 8th sem students
-    final_year_students = StudentProfile.query.filter(StudentProfile.semester >= 7).count()
-    placement_pct = round((verified_placements / final_year_students * 100), 1) if final_year_students > 0 else 82.5
-    
-    verified_internships = Internship.query.filter_by(verification_status=VerificationStatus.APPROVED).count()
-    internship_pct = round((verified_internships / total_students * 100), 1) if total_students > 0 else 64.0
-    
-    # Academics
-    avg_cgpa_res = db.session.query(func.avg(StudentProfile.cgpa)).scalar()
-    avg_cgpa = round(avg_cgpa_res, 2) if avg_cgpa_res else 8.12
-    
-    # Counts
-    total_projects = Project.query.filter_by(verification_status=VerificationStatus.APPROVED).count()
-    total_certifications = Certification.query.filter_by(verification_status=VerificationStatus.APPROVED).count()
-    total_achievements = Achievement.query.filter_by(verification_status=VerificationStatus.APPROVED).count()
-    total_events = Event.query.filter_by(verification_status=VerificationStatus.APPROVED).count()
-    
-    # Pending approvals queue
-    pending_students = StudentProfile.query.filter_by(verification_status=VerificationStatus.SUBMITTED).count()
-    pending_faculty = FacultyProfile.query.filter_by(verification_status=VerificationStatus.SUBMITTED).count()
-    pending_alumni = AlumniProfile.query.filter_by(verification_status=VerificationStatus.SUBMITTED).count()
-    pending_placements = Placement.query.filter_by(verification_status=VerificationStatus.SUBMITTED).count()
-    pending_internships = Internship.query.filter_by(verification_status=VerificationStatus.SUBMITTED).count()
-    pending_events = Event.query.filter_by(verification_status=VerificationStatus.SUBMITTED).count()
-    pending_achievements = Achievement.query.filter_by(verification_status=VerificationStatus.SUBMITTED).count()
-    
-    total_pending = (pending_students + pending_faculty + pending_alumni + 
-                     pending_placements + pending_internships + pending_events + pending_achievements)
-    
+    """Return a live, database-backed department snapshot."""
+    snapshot = build_department_snapshot()
+    metrics = snapshot['metrics']
+    pending = snapshot['pending_breakdown']
+    total_pending = sum(pending.values())
     active_classes = OnlineClass.query.filter_by(is_active=True).count()
     unread_notices = Notification.query.count()
-    
-    # Completion statistics
-    student_comp_res = db.session.query(func.avg(StudentProfile.completion_pct)).scalar()
-    faculty_comp_res = db.session.query(func.avg(FacultyProfile.completion_pct)).scalar()
-    alumni_comp_res = db.session.query(func.avg(AlumniProfile.completion_pct)).scalar()
-    
-    # Charts data: Semester breakdown
-    sem_counts = db.session.query(StudentProfile.semester, func.count(StudentProfile.id)).group_by(StudentProfile.semester).all()
-    semester_analytics = [{'semester': f'{s}th Sem', 'count': c} for s, c in sem_counts]
-    
-    # CGPA breakdown
-    cgpa_9_10 = StudentProfile.query.filter(StudentProfile.cgpa >= 9.0).count()
-    cgpa_8_9 = StudentProfile.query.filter(StudentProfile.cgpa >= 8.0, StudentProfile.cgpa < 9.0).count()
-    cgpa_7_8 = StudentProfile.query.filter(StudentProfile.cgpa >= 7.0, StudentProfile.cgpa < 8.0).count()
-    cgpa_below_7 = StudentProfile.query.filter(StudentProfile.cgpa < 7.0).count()
-    
-    cgpa_distribution = [
-        {'range': '9.0 - 10.0 (Outstanding)', 'count': cgpa_9_10},
-        {'range': '8.0 - 8.9 (First Class Dist.)', 'count': cgpa_8_9},
-        {'range': '7.0 - 7.9 (First Class)', 'count': cgpa_7_8},
-        {'range': '< 7.0 (Needs Mentoring)', 'count': cgpa_below_7}
-    ]
-    
-    # Package distribution
-    pkg_above_12 = Placement.query.filter(Placement.package_lpa >= 12.0).count()
-    pkg_8_12 = Placement.query.filter(Placement.package_lpa >= 8.0, Placement.package_lpa < 12.0).count()
-    pkg_5_8 = Placement.query.filter(Placement.package_lpa >= 5.0, Placement.package_lpa < 8.0).count()
-    pkg_below_5 = Placement.query.filter(Placement.package_lpa < 5.0).count()
-    
-    package_distribution = [
-        {'range': '> 12 LPA', 'count': pkg_above_12},
-        {'range': '8 - 12 LPA', 'count': pkg_8_12},
-        {'range': '5 - 8 LPA', 'count': pkg_5_8},
-        {'range': '< 5 LPA', 'count': pkg_below_5}
-    ]
-    
-    # Early student support indicator logic
-    normal_count = StudentProfile.query.filter(StudentProfile.cgpa >= 7.5, StudentProfile.attendance_pct >= 80).count()
-    attention_count = StudentProfile.query.filter(StudentProfile.cgpa >= 6.5, StudentProfile.cgpa < 7.5).count()
-    mentoring_count = StudentProfile.query.filter(
-        (StudentProfile.cgpa < 6.5) | (StudentProfile.attendance_pct < 75)
-    ).count()
-
+    snapshot['metrics']['total_pending_approvals'] = total_pending
+    snapshot['metrics']['active_online_classes'] = active_classes
+    snapshot['metrics']['unread_announcements'] = unread_notices
     return jsonify({
         'success': True,
-        'metrics': {
-            'total_students': total_students,
-            'total_faculty': total_faculty,
-            'total_alumni': total_alumni,
-            'total_active_users': total_active_users,
-            'placement_pct': placement_pct,
-            'internship_pct': internship_pct,
-            'avg_cgpa': avg_cgpa,
-            'total_projects': total_projects,
-            'total_certifications': total_certifications,
-            'total_achievements': total_achievements,
-            'total_events': total_events,
-            'total_pending_approvals': total_pending,
-            'active_online_classes': active_classes,
-            'unread_announcements': unread_notices
-        },
-        'profile_completions': {
-            'student': round(student_comp_res or 87.0, 1),
-            'faculty': round(faculty_comp_res or 94.0, 1),
-            'alumni': round(alumni_comp_res or 72.0, 1)
-        },
-        'pending_breakdown': {
-            'students': pending_students,
-            'faculty': pending_faculty,
-            'alumni': pending_alumni,
-            'placements': pending_placements,
-            'internships': pending_internships,
-            'events': pending_events,
-            'achievements': pending_achievements
-        },
-        'early_support': {
-            'normal': normal_count,
-            'attention': attention_count,
-            'mentoring': mentoring_count
-        },
-        'analytics': {
-            'semester_distribution': semester_analytics,
-            'cgpa_distribution': cgpa_distribution,
-            'package_distribution': package_distribution
-        }
+        **snapshot,
     })
 
 @hod_bp.route('/early-support-students', methods=['GET'])
@@ -172,7 +310,7 @@ def get_audit_logs():
     return jsonify({'success': True, 'data': [l.to_dict() for l in logs]})
 
 @hod_bp.route('/global-search', methods=['GET'])
-@require_role([UserRole.HOD, UserRole.FACULTY, UserRole.STUDENT, UserRole.ALUMNI, UserRole.ASSOCIATION])
+@require_role([UserRole.HOD, UserRole.FACULTY])
 def global_search():
     """Unified search across students, faculty, alumni, placements, projects, and events."""
     q = request.args.get('q', '').strip()

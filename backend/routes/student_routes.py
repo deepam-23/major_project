@@ -5,6 +5,7 @@ from backend.models import (
     Placement, VerificationStatus, UserRole
 )
 from backend.auth import require_role, log_audit
+from backend.analytics.department_analytics import build_student_analytics
 
 student_bp = Blueprint('student', __name__, url_prefix='/api/student')
 
@@ -29,7 +30,8 @@ def get_student_profile():
         'projects': [p.to_dict() for p in profile.projects],
         'internships': [i.to_dict() for i in profile.internships],
         'certifications': [c.to_dict() for c in profile.certifications],
-        'placements': [pl.to_dict() for pl in profile.placements]
+        'placements': [pl.to_dict() for pl in profile.placements],
+        'analytics': build_student_analytics(profile),
     })
 
 @student_bp.route('/profile', methods=['POST'])

@@ -21,8 +21,20 @@ def generate_token(user: User) -> str:
         'email': user.email,
         'name': user.full_name,
         'role': user.role,
+        'exp': datetime.datetime.utcnow() + datetime.timedelta(minutes=30),
+        'iat': datetime.datetime.utcnow(),
+        'token_version': user.token_version,
+        'token_type': 'access'
+    }
+    return jwt.encode(payload, current_app.config['JWT_SECRET_KEY'], algorithm='HS256')
+
+def generate_refresh_token(user: User) -> str:
+    payload = {
+        'sub': str(user.id),
         'exp': datetime.datetime.utcnow() + datetime.timedelta(days=7),
-        'iat': datetime.datetime.utcnow()
+        'iat': datetime.datetime.utcnow(),
+        'token_version': user.token_version,
+        'token_type': 'refresh'
     }
     return jwt.encode(payload, current_app.config['JWT_SECRET_KEY'], algorithm='HS256')
 
@@ -41,8 +53,13 @@ def get_current_user():
         payload = decode_token(token)
         if not payload or 'sub' not in payload:
             return None
+        if payload.get('token_type', 'access') != 'access':
+            return None
         user_id = int(payload['sub'])
-        return User.query.filter_by(id=user_id).first()
+        user = User.query.filter_by(id=user_id).first()
+        if not user or payload.get('token_version', 1) != user.token_version:
+            return None
+        return user
     except Exception:
         return None
 
@@ -67,6 +84,8 @@ def require_role(roles):
             user = get_current_user()
             if not user:
                 return jsonify({'error': 'Unauthorized access.'}), 401
+            if not user.is_active:
+                return jsonify({'error': 'Account is deactivated.'}), 403
             if user.role not in roles:
                 return jsonify({'error': f'Access forbidden for role {user.role}. Required: {", ".join(roles)}'}), 403
             request.current_user = user

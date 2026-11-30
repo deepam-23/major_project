@@ -4,10 +4,18 @@
 const API_BASE = '/api';
 
 const state = {
+    experienceMode: 'welcome',
     user: null,
     token: localStorage.getItem('aiml_token') || null,
     activeTab: 'public_website',
-    publicSubTab: 'overview',
+    publicSubTab: 'digital_twin',
+    publicTwin: null,
+    publicTwinLoading: false,
+    publicTwinError: null,
+    publicTwinCharts: [],
+    dashboardCharts: [],
+    publicTwinRefreshTimer: null,
+    publicTwinSelection: 'All connected systems',
     galleryFilter: 'all',
     activeLightboxIndex: null,
     unreadNotifications: 0,
@@ -91,6 +99,7 @@ async function fetchNotifications() {
 function login(token, user) {
     state.token = token;
     state.user = user;
+    state.experienceMode = 'twin';
     localStorage.setItem('aiml_token', token);
     if (user.role === 'Student' || user.role === 'Alumni') {
         state.activeTab = 'my_profile';
@@ -103,9 +112,10 @@ function login(token, user) {
 function logout() {
     state.token = null;
     state.user = null;
+    state.experienceMode = 'welcome';
     localStorage.removeItem('aiml_token');
     state.activeTab = 'public_website';
-    state.publicSubTab = 'overview';
+    state.publicSubTab = 'digital_twin';
     renderApp();
 }
 
@@ -139,14 +149,38 @@ function renderApp() {
     const app = document.getElementById('app');
     if (!app) return;
 
+    state.publicTwinCharts.forEach(chart => chart.destroy());
+    state.publicTwinCharts = [];
+    state.dashboardCharts.forEach(chart => chart.destroy());
+    state.dashboardCharts = [];
+
+    if (state.experienceMode === 'welcome') {
+        app.innerHTML = renderTwinWelcomeScreen();
+        return;
+    }
+
     if (state.activeTab === 'public_website') {
+        if (!state.publicTwin && !state.publicTwinLoading) fetchPublicTwinSnapshot(false);
         app.innerHTML = `
             ${renderOfficialTopHeader()}
             <main class="flex-1 bg-stone-50">
                 ${renderPublicWebsiteView()}
             </main>
-            ${renderOfficialFooter()}
+            ${renderTwinFooter()}
         `;
+        if (state.publicSubTab === 'digital_twin') {
+            setTimeout(initPublicTwinCharts, 50);
+            if (!state.publicTwinRefreshTimer) {
+                state.publicTwinRefreshTimer = setInterval(() => {
+                    if (state.activeTab === 'public_website' && state.publicSubTab === 'digital_twin') {
+                        fetchPublicTwinSnapshot(false);
+                    }
+                }, 45000);
+            }
+        } else if (state.publicTwinRefreshTimer) {
+            clearInterval(state.publicTwinRefreshTimer);
+            state.publicTwinRefreshTimer = null;
+        }
         return;
     }
 
@@ -156,20 +190,20 @@ function renderApp() {
             <main class="flex-1 bg-stone-50 py-10">
                 ${renderLoginPage()}
             </main>
-            ${renderOfficialFooter()}
+            ${renderTwinFooter()}
         `;
         return;
     }
 
     app.innerHTML = `
-        ${renderHeader()}
-
-        <div class="flex-1 flex overflow-hidden">
-            ${renderSidebar()}
-
-            <main class="flex-1 overflow-y-auto bg-stone-50 p-6 custom-scrollbar">
-                ${renderMainContent()}
-            </main>
+        <div class="twin-operational-shell flex min-h-screen flex-col">
+            ${renderHeader()}
+            <div class="flex flex-1 overflow-hidden">
+                ${renderSidebar()}
+                <main class="flex-1 overflow-y-auto bg-stone-50 p-6 custom-scrollbar">
+                    ${renderMainContent()}
+                </main>
+            </div>
         </div>
     `;
 
@@ -178,12 +212,85 @@ function renderApp() {
     }
 }
 
-// Official Top Header (Matches Official BEC Web Theme)
-function renderOfficialTopHeader() {
-    const sub = state.publicSubTab || 'overview';
-    
+function enterDigitalTwin() {
+    state.experienceMode = 'twin';
+    state.activeTab = 'public_website';
+    state.publicSubTab = 'digital_twin';
+    renderApp();
+}
+
+function openTwinSystem(target, nodeName = '') {
+    if (nodeName) selectTwinNode(nodeName);
+    state.experienceMode = 'twin';
+    state.activeTab = 'public_website';
+    state.publicSubTab = target;
+    renderApp();
+}
+
+function openTwinOperations() {
+    if (!state.user) {
+        state.activeTab = 'public_website';
+        state.publicSubTab = 'login_portal';
+    } else if (['HOD', 'Faculty'].includes(state.user.role)) {
+        state.activeTab = 'command_center';
+    } else {
+        state.activeTab = state.user.role === 'Student' || state.user.role === 'Alumni'
+            ? 'my_profile'
+            : 'association';
+    }
+    state.experienceMode = 'twin';
+    renderApp();
+}
+
+function renderTwinWelcomeScreen() {
     return `
-        <header class="bg-white border-b border-slate-200 sticky top-0 z-50 shadow-md">
+        <main class="twin-welcome-screen">
+            <img class="twin-welcome-media" src="/static/media/digital-twin-entry.gif"
+                 alt="Blue neon digital chamber introducing the AIML Department Digital Twin"
+                 fetchpriority="high">
+            <div class="twin-welcome-overlay"></div>
+            <div class="twin-welcome-content">
+                <div class="twin-welcome-brand">
+                    <span class="twin-welcome-mark"><i class="fa-solid fa-cubes-stacked"></i></span>
+                    <span><strong>BEC BAGALKOTE</strong><small>ARTIFICIAL INTELLIGENCE &amp; MACHINE LEARNING</small></span>
+                </div>
+                <section class="twin-welcome-message">
+                    <div class="twin-eyebrow"><span class="twin-dot"></span> DEPARTMENT DIGITAL TWIN · SYSTEM ONLINE</div>
+                    <h1>One department.<br><span>One living digital twin.</span></h1>
+                    <p>Enter the connected AIML environment to explore academic systems, faculty, research, placements, department activity, and authorized operations.</p>
+                    <button class="twin-enter-button" onclick="enterDigitalTwin()">
+                        <i class="fa-solid fa-arrow-right-to-bracket"></i>
+                        <span>Enter the Digital Twin</span>
+                        <i class="fa-solid fa-arrow-right"></i>
+                    </button>
+                    <div class="twin-welcome-systems">
+                        <span><i class="fa-solid fa-graduation-cap"></i> Academics</span>
+                        <span><i class="fa-solid fa-flask"></i> Research &amp; Labs</span>
+                        <span><i class="fa-solid fa-chart-line"></i> Live department data</span>
+                    </div>
+                </section>
+                <div class="twin-welcome-footer">
+                    <span>Basaveshwar Engineering College · Bagalkote</span>
+                    <span><span class="twin-dot"></span> Animated system interface</span>
+                </div>
+            </div>
+        </main>
+    `;
+}
+
+function renderTwinFooter() {
+    return `
+        <footer class="twin-app-footer">
+            <span>Artificial Intelligence &amp; Machine Learning · Basaveshwar Engineering College, Bagalkote</span>
+            <span><i class="fa-solid fa-cubes-stacked"></i> Connected department systems</span>
+        </footer>
+    `;
+}
+
+// Unified Digital Twin Header
+function renderOfficialTopHeader() {
+    return `
+        <header class="bg-white border-b border-slate-200 sticky top-0 z-50 shadow-md twin-global-header">
             <!-- Top Official Gradient Accent Line -->
             <div class="official-gradient-bar h-2"></div>
             
@@ -206,7 +313,7 @@ function renderOfficialTopHeader() {
                         </div>
                     </div>
 
-                    <!-- CET / COMEDK Codes Info & Portal Button -->
+                    <!-- CET / COMEDK codes and integrated operations access -->
                     <div class="flex items-center gap-2 text-[11px]">
                         <div class="bg-slate-900/90 border border-slate-800 rounded-xl px-3.5 py-1.5 font-semibold text-slate-200 shadow-inner hidden sm:flex gap-3">
                             <div><span class="text-amber-400 font-bold">CET:</span> E031 / E049</div>
@@ -215,56 +322,19 @@ function renderOfficialTopHeader() {
                             <div class="w-px h-4 bg-slate-700 self-center"></div>
                             <div><span class="text-amber-400 font-bold">M.Tech:</span> T810</div>
                         </div>
-                        <button onclick="state.activeTab = 'public_website'; state.publicSubTab = 'login_portal'; renderApp();" 
+                        <button onclick="openTwinOperations();"
                                 class="bg-gradient-to-r from-amber-600 to-bec-orange hover:from-amber-500 hover:to-orange-600 text-white text-xs font-bold px-4 py-2 rounded-xl transition shadow-lg flex items-center gap-1.5 border border-amber-400/30">
-                            <i class="fa-solid fa-lock text-xs"></i> Department Operational Portal
+                            <i class="fa-solid ${state.user ? 'fa-chart-line' : 'fa-lock'} text-xs"></i> ${state.user ? 'Twin Operations' : 'Access Operations'}
                         </button>
                     </div>
                 </div>
             </div>
 
-            <!-- Official Navigation Tabs Bar -->
-            <div class="bg-slate-900 text-white px-4 border-b border-slate-800">
-                <div class="container mx-auto flex items-center justify-between overflow-x-auto custom-scrollbar max-w-6xl">
-                    <nav class="flex space-x-1 py-1.5 text-xs font-semibold whitespace-nowrap">
-                        <button onclick="state.activeTab = 'public_website'; state.publicSubTab = 'overview'; renderApp();" 
-                                class="px-4 py-2 rounded-lg transition ${state.activeTab === 'public_website' && sub === 'overview' ? 'bg-amber-600 text-white font-bold shadow-md shadow-amber-900/40' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}">
-                            <i class="fa-solid fa-house mr-1.5"></i> Overview
-                        </button>
-                        <button onclick="state.activeTab = 'public_website'; state.publicSubTab = 'faculty'; renderApp();" 
-                                class="px-4 py-2 rounded-lg transition ${state.activeTab === 'public_website' && sub === 'faculty' ? 'bg-amber-600 text-white font-bold shadow-md shadow-amber-900/40' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}">
-                            <i class="fa-solid fa-users mr-1.5"></i> Faculty
-                        </button>
-                        <button onclick="state.activeTab = 'public_website'; state.publicSubTab = 'academics'; renderApp();" 
-                                class="px-4 py-2 rounded-lg transition ${state.activeTab === 'public_website' && sub === 'academics' ? 'bg-amber-600 text-white font-bold shadow-md shadow-amber-900/40' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}">
-                            <i class="fa-solid fa-book-open mr-1.5"></i> Syllabus &amp; Academics
-                        </button>
-                        <button onclick="state.activeTab = 'public_website'; state.publicSubTab = 'infrastructure'; renderApp();" 
-                                class="px-4 py-2 rounded-lg transition ${state.activeTab === 'public_website' && sub === 'infrastructure' ? 'bg-amber-600 text-white font-bold shadow-md shadow-amber-900/40' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}">
-                            <i class="fa-solid fa-building-columns mr-1.5"></i> Infrastructure &amp; Labs
-                        </button>
-                        <button onclick="state.activeTab = 'public_website'; state.publicSubTab = 'placements'; renderApp();" 
-                                class="px-4 py-2 rounded-lg transition ${state.activeTab === 'public_website' && sub === 'placements' ? 'bg-amber-600 text-white font-bold shadow-md shadow-amber-900/40' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}">
-                            <i class="fa-solid fa-briefcase mr-1.5"></i> Placements
-                        </button>
-                        <button onclick="state.activeTab = 'public_website'; state.publicSubTab = 'research'; renderApp();" 
-                                class="px-4 py-2 rounded-lg transition ${state.activeTab === 'public_website' && sub === 'research' ? 'bg-amber-600 text-white font-bold shadow-md shadow-amber-900/40' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}">
-                            <i class="fa-solid fa-flask mr-1.5"></i> Research &amp; Grants
-                        </button>
-                        <button onclick="state.activeTab = 'public_website'; state.publicSubTab = 'governance'; renderApp();" 
-                                class="px-4 py-2 rounded-lg transition ${state.activeTab === 'public_website' && sub === 'governance' ? 'bg-amber-600 text-white font-bold shadow-md shadow-amber-900/40' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}">
-                            <i class="fa-solid fa-clipboard-list mr-1.5"></i> Board of Studies (BoS)
-                        </button>
-                        <button onclick="state.activeTab = 'public_website'; state.publicSubTab = 'association'; renderApp();" 
-                                class="px-4 py-2 rounded-lg transition ${state.activeTab === 'public_website' && sub === 'association' ? 'bg-amber-600 text-white font-bold shadow-md shadow-amber-900/40' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}">
-                            <i class="fa-solid fa-people-group mr-1.5"></i> Dept. Association
-                        </button>
-                        <button onclick="state.activeTab = 'public_website'; state.publicSubTab = 'gallery'; renderApp();" 
-                                class="px-4 py-2 rounded-lg transition ${state.activeTab === 'public_website' && sub === 'gallery' ? 'bg-amber-600 text-white font-bold shadow-md shadow-amber-900/40' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}">
-                            <i class="fa-solid fa-images mr-1.5"></i> Photo Gallery
-                        </button>
-                    </nav>
-                </div>
+            <div class="twin-global-nav">
+                <div><i class="fa-solid fa-cubes-stacked"></i><span>DIGITAL TWIN CONTROL ROOM</span></div>
+                <button onclick="enterDigitalTwin()">
+                    <i class="fa-solid fa-house"></i> Twin Home
+                </button>
             </div>
         </header>
     `;
@@ -276,7 +346,7 @@ function renderHeader() {
         <header class="bg-bec-navy text-white shadow-md border-b border-slate-800 z-30 sticky top-0">
             <div class="px-6 py-3 flex items-center justify-between">
                 <div class="flex items-center space-x-3">
-                    <button onclick="state.activeTab = 'public_website'; renderApp();" class="w-10 h-10 rounded-lg bg-bec-orange text-white flex items-center justify-center font-bold text-xl shadow-lg border border-orange-400/30">
+                    <button onclick="enterDigitalTwin()" class="w-10 h-10 rounded-lg bg-bec-orange text-white flex items-center justify-center font-bold text-xl shadow-lg border border-orange-400/30">
                         <i class="fa-solid fa-brain"></i>
                     </button>
                     <div>
@@ -284,16 +354,16 @@ function renderHeader() {
                             AIML DEPARTMENT DIGITAL TWIN
                             <span class="text-xs font-normal bg-slate-800 text-gold-400 px-2.5 py-0.5 rounded-full border border-gold-500/30">BEC Bagalkote</span>
                         </h1>
-                        <p class="text-xs text-slate-400">Basaveshwar Engineering College • Internal Operational Core</p>
+                        <p class="text-xs text-slate-400">Basaveshwar Engineering College • Connected role-based department systems</p>
                     </div>
                 </div>
 
                 <div class="flex items-center space-x-4">
-                    <button onclick="state.activeTab = 'public_website'; renderApp();" class="text-xs text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 px-3.5 py-1.5 rounded-lg border border-slate-700 transition flex items-center gap-1.5">
-                        <i class="fa-solid fa-globe text-bec-orange"></i> Department Portal View
+                    <button onclick="enterDigitalTwin();" class="text-xs text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 px-3.5 py-1.5 rounded-lg border border-slate-700 transition flex items-center gap-1.5">
+                        <i class="fa-solid fa-cubes-stacked text-bec-orange"></i> Twin Control Room
                     </button>
 
-                    ${state.user ? `
+                    ${state.user && ['HOD', 'Faculty'].includes(state.user.role) ? `
                         <div class="relative hidden sm:block">
                             <input type="text" id="globalSearchInput" placeholder="Search students, faculty, projects..." 
                                    value="${state.searchQuery}"
@@ -307,7 +377,7 @@ function renderHeader() {
                                 <option value="">⚡ Switch Demo Role...</option>
                                 <option value="hod.aiml@becbgk.edu">👑 HOD (Dr. Bharati M. Reshmi)</option>
                                 <option value="vishwanath.aiml@becbgk.edu">👨‍🏫 Faculty PI (Dr. Vishwanath C. K.)</option>
-                                <option value="2ba22ai055@becbgk.edu">🎓 Student Placed @ Palo Alto (Suryaditya)</option>
+                                <option value="2ba22ai055@becbgk.edu">🎓 Student demo (placement profile)</option>
                                 <option value="2ba22ai042@becbgk.edu">🎓 Student High Performer (Rahul)</option>
                                 <option value="2ba23ai018@becbgk.edu">⚠️ Student Mentoring Needed (Vijay)</option>
                                 <option value="aditya.alumni@becbgk.edu">💼 Alumni (Aditya - Google)</option>
@@ -337,8 +407,8 @@ function renderHeader() {
                             </button>
                         </div>
                     ` : `
-                        <button onclick="state.activeTab = 'public_website'; state.publicSubTab = 'login_portal'; renderApp();" class="text-xs font-semibold text-white bg-bec-orange hover:bg-bec-orangeHover px-4 py-2 rounded-lg transition">
-                            Sign In / Portal Access
+                        <button onclick="openTwinOperations()" class="text-xs font-semibold text-white bg-bec-orange hover:bg-bec-orangeHover px-4 py-2 rounded-lg transition">
+                            Sign In / Operations
                         </button>
                     `}
                 </div>
@@ -356,7 +426,7 @@ function renderSidebar() {
     const isFaculty = role === 'Faculty' || isHOD;
 
     const navItems = [
-        { id: 'command_center', label: 'HOD Command Center', icon: 'fa-gauge-high', show: isFaculty },
+        { id: 'command_center', label: 'Operations Dashboard', icon: 'fa-chart-line', show: isFaculty },
         { id: 'verification', label: 'Verification Queue', icon: 'fa-shield-check', show: isFaculty, badge: state.pendingItems ? state.pendingItems.length : 0 },
         { id: 'my_profile', label: 'My Self-Service Profile', icon: 'fa-user-pen', show: true },
         { id: 'placements', label: 'Placement & Internship Hub', icon: 'fa-briefcase', show: true },
@@ -367,18 +437,18 @@ function renderSidebar() {
         { id: 'ai_reports', label: 'GenAI Report Studio', icon: 'fa-wand-magic-sparkles', show: isFaculty },
         { id: 'early_support', label: 'Early Student Support', icon: 'fa-user-nurse', show: isFaculty },
         { id: 'audit_logs', label: 'System Audit Logs', icon: 'fa-list-check', show: isHOD },
-        { id: 'public_website', label: 'Official Department View', icon: 'fa-building-columns', show: true }
+        { id: 'public_website', label: 'Digital Twin Control Room', icon: 'fa-cubes-stacked', show: true }
     ];
 
     return `
         <aside class="w-64 bg-bec-navy text-slate-300 flex flex-col shadow-xl z-20 border-r border-slate-800">
             <div class="p-4 border-b border-slate-800/80">
-                <div class="text-[10px] uppercase font-bold text-slate-400 tracking-wider">Operational Menu</div>
+                <div class="text-[10px] uppercase font-bold text-slate-400 tracking-wider">Twin Systems</div>
             </div>
             
             <nav class="flex-1 py-3 px-3 space-y-1 overflow-y-auto custom-scrollbar">
                 ${navItems.filter(i => i.show).map(item => `
-                    <button onclick="state.activeTab = '${item.id}'; renderApp();" 
+                    <button onclick="openTwinSidebarItem('${item.id}');"
                             class="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-medium transition-all ${state.activeTab === item.id ? 'bg-bec-orange text-white font-semibold shadow-md' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}">
                         <div class="flex items-center space-x-3">
                             <i class="fa-solid ${item.icon} w-4 text-center ${state.activeTab === item.id ? 'text-white' : 'text-slate-400'}"></i>
@@ -406,63 +476,372 @@ function renderSidebar() {
     `;
 }
 
+function openTwinSidebarItem(target) {
+    if (target === 'public_website') {
+        enterDigitalTwin();
+        return;
+    }
+    state.experienceMode = 'twin';
+    state.activeTab = target;
+    renderApp();
+}
+
+function escapeTwinText(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, character => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    })[character]);
+}
+
+function renderDigitalTwinDashboard() {
+    const snapshot = state.publicTwin;
+    const metrics = snapshot ? snapshot.metrics : {};
+    const syncTime = snapshot && snapshot.synchronization
+        ? new Date(snapshot.synchronization.last_synchronized_at).toLocaleTimeString()
+        : 'Connecting';
+    const metric = (value, suffix = '') => value == null ? '—' : `${value}${suffix}`;
+    const activities = snapshot && snapshot.activity_timeline ? snapshot.activity_timeline : [];
+    const navTargets = [
+        ['overview', 'Institutional profile', 'fa-building-columns'],
+        ['faculty', 'Faculty', 'fa-users'],
+        ['academics', 'Academics', 'fa-book-open'],
+        ['infrastructure', 'Labs & spaces', 'fa-flask'],
+        ['placements', 'Placements', 'fa-briefcase'],
+        ['research', 'Research', 'fa-microscope'],
+        ['association', 'Events', 'fa-people-group'],
+        ['governance', 'Governance', 'fa-scale-balanced'],
+        ['gallery', 'Gallery', 'fa-images'],
+    ];
+
+    return `
+        <main class="twin-shell">
+            <div class="twin-content space-y-5">
+                <section class="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+                    <div>
+                        <div class="twin-eyebrow"><span class="twin-dot"></span> BEC AIML • LIVE DIGITAL TWIN</div>
+                        <h1 class="mt-2 text-2xl font-extrabold tracking-tight text-white sm:text-3xl font-heading">
+                            AIML Department Digital Twin
+                        </h1>
+                        <p class="mt-1 text-xs text-slate-400 sm:text-sm">A live, aggregate view of academic and department records</p>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <span class="rounded-lg border border-emerald-400/20 bg-emerald-400/10 px-3 py-2 text-[10px] font-bold text-emerald-300">
+                            <span class="twin-dot"></span> DATABASE SYNC · ${escapeTwinText(syncTime)}
+                        </span>
+                        <button class="twin-control-button rounded-lg px-3 py-2 text-[10px] font-bold" onclick="fetchPublicTwinSnapshot()">
+                            <i class="fa-solid fa-rotate-right mr-1"></i> Sync now
+                        </button>
+                        <button class="twin-control-button rounded-lg px-3 py-2 text-[10px] font-bold" onclick="openTwinOperations()">
+                            <i class="fa-solid ${state.user ? 'fa-chart-line' : 'fa-lock'} mr-1"></i> ${state.user ? 'Operations' : 'Unlock operations'}
+                        </button>
+                    </div>
+                </section>
+
+                ${state.publicTwinError ? `
+                    <div class="rounded-xl border border-rose-400/30 bg-rose-950/50 p-4 text-xs text-rose-100" role="alert">
+                        <i class="fa-solid fa-triangle-exclamation mr-2"></i>${escapeTwinText(state.publicTwinError)}
+                        <button onclick="fetchPublicTwinSnapshot()" class="ml-3 font-bold underline">Retry</button>
+                    </div>` : ''}
+
+                <section class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6" aria-label="Live department metrics">
+                    <button onclick="openTwinSystem('academics')" class="twin-metric w-full text-left"><div class="twin-eyebrow">Students</div><div class="twin-metric-value">${metric(metrics.total_students)}</div><div class="mt-1 text-[10px] twin-muted">Across active semesters · open academics</div></button>
+                    <button onclick="openTwinSystem('faculty')" class="twin-metric w-full text-left"><div class="twin-eyebrow">Faculty</div><div class="twin-metric-value">${metric(metrics.total_faculty)}</div><div class="mt-1 text-[10px] twin-muted">Profiles in the database · open directory</div></button>
+                    <button onclick="openTwinSystem('academics')" class="twin-metric w-full text-left"><div class="twin-eyebrow">Average CGPA</div><div class="twin-metric-value">${metric(metrics.avg_cgpa)}</div><div class="mt-1 text-[10px] twin-muted">Recorded profiles · view charts</div></button>
+                    <button onclick="openTwinSystem('academics')" class="twin-metric w-full text-left"><div class="twin-eyebrow">Attendance</div><div class="twin-metric-value">${metric(metrics.average_attendance_pct, '%')}</div><div class="mt-1 text-[10px] twin-muted">Recorded average · view charts</div></button>
+                    <button onclick="openTwinSystem('placements')" class="twin-metric w-full text-left"><div class="twin-eyebrow">Final-year placed</div><div class="twin-metric-value">${metric(metrics.placement_pct, '%')}</div><div class="mt-1 text-[10px] twin-muted">${metric(metrics.placed_final_year_students)} / ${metric(metrics.final_year_students)} verified · open placements</div></button>
+                    <button onclick="openTwinSystem('research')" class="twin-metric w-full text-left"><div class="twin-eyebrow">Research + Events</div><div class="twin-metric-value">${metric(metrics.faculty_publications)}<span class="text-sm text-slate-400"> / ${metric(metrics.total_events)}</span></div><div class="mt-1 text-[10px] twin-muted">Publications / events · open research</div></button>
+                </section>
+
+                <section class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_300px]">
+                    <div class="twin-panel overflow-hidden">
+                        <div class="twin-panel-heading">
+                            <span><i class="fa-solid fa-cubes-stacked mr-2 text-cyan-300"></i> Department Twin · Spatial Systems View</span>
+                            <span class="text-[9px] font-semibold text-emerald-300"><span class="twin-dot"></span> OPERATIONAL</span>
+                        </div>
+                        <div class="grid gap-3 p-3 sm:p-4 lg:grid-cols-[minmax(0,1fr)_205px]">
+                            <div class="twin-campus" aria-label="Interactive schematic of AIML department spaces">
+                                <div class="twin-campus-grid"></div>
+                                <svg viewBox="0 0 900 410" role="img" aria-labelledby="twinMapTitle">
+                                    <title id="twinMapTitle">Interactive digital twin schematic of the AIML department</title>
+                                    <defs>
+                                        <linearGradient id="twinFloor" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#104c70"/><stop offset="1" stop-color="#09263e"/></linearGradient>
+                                        <filter id="twinGlow"><feGaussianBlur stdDeviation="3" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+                                    </defs>
+                                    <path d="M92 310 L421 105 L818 302 L489 389 Z" fill="url(#twinFloor)" stroke="#2478a8" stroke-opacity=".6"/>
+                                    <path d="M144 312 L447 137 L752 300 M217 344 L514 167 L686 269 M299 366 L597 190" class="twin-link"/>
+                                    <path d="M193 253 L412 124 L637 244 L414 374 Z" fill="none" stroke="#52caff" stroke-opacity=".24" stroke-dasharray="3 7"/>
+                                    <g class="twin-building" role="button" tabindex="0" aria-label="Open AIML laboratory systems" onclick="openTwinSystem('infrastructure', 'AIML Laboratories')" onkeydown="activateTwinNode(event, 'infrastructure', 'AIML Laboratories')">
+                                        <polygon points="180,225 277,169 379,222 280,281" class="building-top"/>
+                                        <polygon points="180,225 280,281 280,337 180,281" class="building-side"/>
+                                        <polygon points="280,281 379,222 379,278 280,337"/>
+                                        <path d="M198 234v41m18-30v41m18-51v41m18-51v41m18-51v41m18-51v41m18-51v41m18-50v41" stroke="#54ddff" stroke-opacity=".72"/>
+                                        <text x="280" y="214" text-anchor="middle" fill="#d9f7ff" font-size="12" font-weight="700">AI / ML LABS</text>
+                                    </g>
+                                    <g class="twin-building" role="button" tabindex="0" aria-label="Open academic systems" onclick="openTwinSystem('academics', 'Academic classrooms')" onkeydown="activateTwinNode(event, 'academics', 'Academic classrooms')">
+                                        <polygon points="393,187 487,132 578,180 484,236" class="building-top"/>
+                                        <polygon points="393,187 484,236 484,294 393,244" class="building-side"/>
+                                        <polygon points="484,236 578,180 578,237 484,294"/>
+                                        <path d="M410 196v40m18-51v40m18-50v40m18-51v40m18-50v40m18-51v40m18-50v40" stroke="#54ddff" stroke-opacity=".7"/>
+                                        <text x="485" y="178" text-anchor="middle" fill="#d9f7ff" font-size="12" font-weight="700">CLASSROOMS</text>
+                                    </g>
+                                    <g class="twin-building" role="button" tabindex="0" aria-label="Open research systems" onclick="openTwinSystem('research', 'Research & project studio')" onkeydown="activateTwinNode(event, 'research', 'Research & project studio')">
+                                        <polygon points="531,263 625,208 711,253 616,310" class="building-top"/>
+                                        <polygon points="531,263 616,310 616,349 531,301" class="building-side"/>
+                                        <polygon points="616,310 711,253 711,293 616,349"/>
+                                        <path d="M548 270v31m18-42v40m18-51v41m18-51v41m18-51v40m18-50v40m18-50v40" stroke="#54ddff" stroke-opacity=".72"/>
+                                        <text x="620" y="251" text-anchor="middle" fill="#d9f7ff" font-size="11" font-weight="700">RESEARCH STUDIO</text>
+                                    </g>
+                                    <g class="twin-building" role="button" tabindex="0" aria-label="Open department community systems" onclick="openTwinSystem('association', 'Department community')" onkeydown="activateTwinNode(event, 'association', 'Department community')">
+                                        <polygon points="339,304 401,267 461,299 399,337" class="building-top"/>
+                                        <polygon points="339,304 399,337 399,365 339,331" class="building-side"/>
+                                        <polygon points="399,337 461,299 461,326 399,365"/>
+                                        <text x="400" y="300" text-anchor="middle" fill="#d9f7ff" font-size="10" font-weight="700">AIML HUB</text>
+                                    </g>
+                                    <path d="M280 274 L430 205 L484 235 L616 308" class="twin-link"/>
+                                    <circle cx="280" cy="274" r="7" class="twin-node"/><circle cx="280" cy="274" r="15" class="twin-sensor"/>
+                                    <circle cx="484" cy="235" r="7" class="twin-node"/><circle cx="484" cy="235" r="15" class="twin-sensor"/>
+                                    <circle cx="616" cy="308" r="7" class="twin-node"/><circle cx="616" cy="308" r="15" class="twin-sensor"/>
+                                    <g fill="#72d9ff" font-size="10" font-family="Inter, sans-serif">
+                                        <text x="70" y="44">BEC BAGALKOTE / AIML DEPARTMENT</text>
+                                        <text x="70" y="62" fill="#7faac3">SPATIAL SCHEMATIC · INTERACTIVE NODES</text>
+                                    </g>
+                                    <g transform="translate(720 36)" fill="#70e6c6" font-size="9">
+                                        <circle r="4"/><text x="10" y="3" fill="#a5c1d3">SYNCED DATA SYSTEMS</text>
+                                    </g>
+                                </svg>
+                            </div>
+                            <div class="space-y-3">
+                                <div class="rounded-xl border border-cyan-300/15 bg-slate-950/35 p-3">
+                                    <div class="twin-eyebrow">Selected system</div>
+                                    <div id="twinNodeTitle" class="mt-2 text-sm font-bold text-white">${escapeTwinText(state.publicTwinSelection)}</div>
+                                    <div id="twinNodeDescription" class="mt-1 text-[10px] leading-relaxed twin-muted">Select a glowing zone in the twin map to inspect the department system it represents.</div>
+                                </div>
+                                <div class="rounded-xl border border-cyan-300/15 bg-slate-950/35 p-3">
+                                    <div class="flex items-center justify-between"><span class="text-[10px] twin-muted">Verified projects</span><strong class="text-sm text-cyan-200">${metric(metrics.total_projects)}</strong></div>
+                                    <div class="mt-3 flex items-center justify-between"><span class="text-[10px] twin-muted">Department events</span><strong class="text-sm text-cyan-200">${metric(metrics.total_events)}</strong></div>
+                                    <div class="mt-3 flex items-center justify-between"><span class="text-[10px] twin-muted">Academic support</span><strong class="text-sm text-amber-200">${snapshot ? snapshot.early_support.mentoring : '—'}</strong></div>
+                                </div>
+                                <div class="flex flex-wrap gap-2">
+                                    <button class="twin-control-button rounded-lg px-2.5 py-2 text-[9px] font-bold" onclick="openTwinSystem('infrastructure', 'AIML Laboratories')">Labs</button>
+                                    <button class="twin-control-button rounded-lg px-2.5 py-2 text-[9px] font-bold" onclick="openTwinSystem('academics', 'Academic classrooms')">Academics</button>
+                                    <button class="twin-control-button rounded-lg px-2.5 py-2 text-[9px] font-bold" onclick="openTwinSystem('research', 'Research & project studio')">Research</button>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-cyan-200/10 px-4 py-3 text-[9px] twin-muted">
+                            <span><i class="fa-solid fa-wave-square mr-1 text-cyan-300"></i> Animated system links indicate connected department data domains</span>
+                            <span>Aggregate public view · no student names or individual records</span>
+                        </div>
+                    </div>
+
+                    <aside class="twin-panel overflow-hidden">
+                        <div class="twin-panel-heading"><span>Twin data systems</span><i class="fa-solid fa-signal text-emerald-300"></i></div>
+                        <div class="divide-y divide-cyan-100/10">
+                            ${navTargets.map(([target, label, icon]) => `
+                                <button onclick="openTwinSystem('${target}')" class="twin-nav-button flex w-full items-center gap-3 px-4 py-3 text-left text-xs">
+                                    <i class="fa-solid ${icon} w-4 text-center text-cyan-300"></i><span>${label}</span><i class="fa-solid fa-arrow-up-right-from-square ml-auto text-[9px] opacity-40"></i>
+                                </button>`).join('')}
+                        </div>
+                        <div class="border-t border-cyan-100/10 p-4">
+                            <div class="twin-eyebrow">Operational systems</div>
+                            <button onclick="openTwinOperations()" class="twin-nav-button mt-2 flex w-full items-center gap-3 rounded-lg border border-cyan-300/15 bg-slate-950/30 px-3 py-3 text-left text-xs">
+                                <i class="fa-solid ${state.user ? 'fa-chart-line' : 'fa-lock'} w-4 text-center text-cyan-300"></i>
+                                <span>${state.user ? 'Open role workspace' : 'Sign in to unlock workflows'}</span>
+                                <i class="fa-solid fa-arrow-right ml-auto text-[9px]"></i>
+                            </button>
+                        </div>
+                        <div class="border-t border-cyan-100/10 p-4">
+                            <div class="twin-eyebrow">Sync frequency</div>
+                            <div class="mt-2 flex items-center justify-between text-[10px]"><span class="twin-muted">Auto refresh</span><strong class="text-emerald-300">45 seconds</strong></div>
+                            <div class="mt-1 flex items-center justify-between text-[10px]"><span class="twin-muted">Data source</span><strong class="text-cyan-200">Live database</strong></div>
+                        </div>
+                    </aside>
+                </section>
+
+                <section class="grid gap-4 md:grid-cols-2 xl:grid-cols-4" aria-label="Live department analytics">
+                    <button onclick="openTwinSystem('academics')" class="twin-panel w-full text-left"><div class="twin-panel-heading">Student distribution <span class="text-cyan-300">BY SEMESTER</span></div><div class="twin-mini-chart"><canvas id="publicSemesterChart" aria-label="Students by semester"></canvas></div><span class="twin-chart-open">Open academic system <i class="fa-solid fa-arrow-right"></i></span></button>
+                    <button onclick="openTwinSystem('academics')" class="twin-panel w-full text-left"><div class="twin-panel-heading">SGPA trajectory <span class="text-cyan-300">RECORDED</span></div><div class="twin-mini-chart"><canvas id="publicPerformanceChart" aria-label="Average SGPA by semester"></canvas></div><span class="twin-chart-open">Explore academic records <i class="fa-solid fa-arrow-right"></i></span></button>
+                    <button onclick="openTwinSystem('academics')" class="twin-panel w-full text-left"><div class="twin-panel-heading">Attendance profile <span class="text-cyan-300">STUDENTS</span></div><div class="twin-mini-chart"><canvas id="publicAttendanceChart" aria-label="Attendance distribution"></canvas></div><span class="twin-chart-open">Open attendance system <i class="fa-solid fa-arrow-right"></i></span></button>
+                    <button onclick="openTwinSystem('placements')" class="twin-panel w-full text-left"><div class="twin-panel-heading">Placement packages <span class="text-cyan-300">LPA</span></div><div class="twin-mini-chart"><canvas id="publicPlacementChart" aria-label="Verified placement packages"></canvas></div><span class="twin-chart-open">Open placement system <i class="fa-solid fa-arrow-right"></i></span></button>
+                </section>
+
+                <section class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+                    <div class="twin-panel overflow-hidden">
+                        <div class="twin-panel-heading"><span>Department activity stream</span><span class="text-[9px] normal-case text-slate-400">Approved records</span></div>
+                        ${activities.length ? activities.slice(0, 6).map(item => `
+                            <div class="twin-activity-row">
+                                <span class="mt-1 h-2 w-2 shrink-0 rounded-full ${item.type === 'event' ? 'bg-cyan-300' : 'bg-emerald-300'} shadow-[0_0_8px_currentColor]"></span>
+                                <div class="min-w-0 flex-1">
+                                    <div class="truncate text-xs font-semibold text-slate-100">${escapeTwinText(item.title)}</div>
+                                    <div class="mt-1 text-[9px] twin-muted">${escapeTwinText(item.category)} · ${escapeTwinText(item.date || 'Date not recorded')}</div>
+                                </div>
+                                <span class="text-[8px] uppercase tracking-wider text-cyan-300">${escapeTwinText(item.type)}</span>
+                            </div>`).join('') : `<div class="p-5 text-xs twin-muted">${state.publicTwinLoading ? 'Loading approved department activity…' : 'No approved activities recorded yet.'}</div>`}
+                    </div>
+                    <div class="twin-panel p-5">
+                        <div class="twin-eyebrow">Institutional identity</div>
+                        <h2 class="twin-section-title mt-2">A department, represented as a living system.</h2>
+                        <p class="mt-2 text-xs leading-relaxed twin-muted">The twin connects verified academic outcomes, attendance, faculty scholarship, student projects, placements, and department activity into one synchronized operational view.</p>
+                        <div class="mt-4 flex flex-wrap gap-2">
+                            <button onclick="openTwinSystem('overview')" class="twin-control-button rounded-lg px-3 py-2 text-[10px] font-bold">Explore department data</button>
+                            <button onclick="openTwinSystem('faculty')" class="twin-control-button rounded-lg px-3 py-2 text-[10px] font-bold">Open faculty system</button>
+                            <button onclick="openTwinSystem('placements')" class="twin-control-button rounded-lg px-3 py-2 text-[10px] font-bold">Explore outcomes</button>
+                        </div>
+                    </div>
+                </section>
+                <footer class="flex flex-wrap justify-between gap-2 border-t border-cyan-100/10 pt-4 text-[9px] twin-muted">
+                    <span>Artificial Intelligence &amp; Machine Learning · Basaveshwar Engineering College, Bagalkote</span>
+                    <span>Snapshot timestamp: ${escapeTwinText(snapshot && snapshot.synchronization ? snapshot.synchronization.last_synchronized_at : 'Waiting for first database sync')}</span>
+                </footer>
+            </div>
+        </main>
+    `;
+}
+
+async function fetchPublicTwinSnapshot(showError = true) {
+    if (state.publicTwinLoading) return;
+    state.publicTwinLoading = true;
+    try {
+        const response = await apiCall('/public/digital-twin-summary');
+        if (!response.success) throw new Error('Department twin snapshot was not returned.');
+        state.publicTwin = response;
+        state.publicTwinError = null;
+    } catch (error) {
+        if (showError) state.publicTwinError = error.message || 'Unable to synchronize department data.';
+        console.error('Digital twin synchronization failed:', error);
+    } finally {
+        state.publicTwinLoading = false;
+        if (state.activeTab === 'public_website' && state.publicSubTab === 'digital_twin') renderApp();
+    }
+}
+
+function selectTwinNode(name) {
+    const descriptions = {
+        'AIML Laboratories': 'AI/ML laboratory spaces connect practical learning and verified student project records.',
+        'Academic classrooms': 'Academic systems represent semester distribution, recorded SGPA, and attendance aggregates.',
+        'Research & project studio': 'Research and project systems reflect verified projects, faculty publications, and outcomes.',
+        'Department community': 'The department hub brings approved events, achievements, faculty, and placement activity together.'
+    };
+    state.publicTwinSelection = name;
+    const title = document.getElementById('twinNodeTitle');
+    const description = document.getElementById('twinNodeDescription');
+    if (title) title.textContent = name;
+    if (description) description.textContent = descriptions[name] || 'Department information node selected.';
+}
+
+function activateTwinNode(event, target, name) {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    openTwinSystem(target, name);
+}
+
+function initPublicTwinCharts() {
+    const snapshot = state.publicTwin;
+    if (typeof Chart === 'undefined') return;
+    state.publicTwinCharts.forEach(chart => chart.destroy());
+    state.publicTwinCharts = [];
+    if (!snapshot) return;
+
+    const common = {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+            legend: { labels: { color: '#a9c5d8', boxWidth: 9, font: { size: 9 } } },
+            tooltip: { backgroundColor: '#071a2b', borderColor: '#2b779d', borderWidth: 1 }
+        },
+        scales: {
+            x: { ticks: { color: '#91afc3', font: { size: 8 } }, grid: { color: 'rgba(125,170,195,.1)' } },
+            y: { ticks: { color: '#91afc3', font: { size: 8 } }, grid: { color: 'rgba(125,170,195,.1)' }, beginAtZero: true }
+        }
+    };
+    const createChart = (id, type, labels, values, label, color, options = {}) => {
+        const canvas = document.getElementById(id);
+        if (!canvas) return;
+        const chart = new Chart(canvas, {
+            type,
+            data: {
+                labels,
+                datasets: [{
+                    label,
+                    data: values,
+                    borderColor: color,
+                    backgroundColor: type === 'line' ? 'rgba(58,195,244,.14)' : color,
+                    borderWidth: 2,
+                    fill: type === 'line',
+                    tension: .35,
+                    pointRadius: 2,
+                    ...(type === 'doughnut' ? { backgroundColor: ['#38c8f4', '#61e4b7', '#f4c55c', '#f07b8a'], borderWidth: 0 } : {})
+                }]
+            },
+            options: { ...common, ...options }
+        });
+        state.publicTwinCharts.push(chart);
+    };
+    const sems = snapshot.analytics.semester_distribution || [];
+    createChart('publicSemesterChart', 'bar', sems.map(item => item.semester), sems.map(item => item.count), 'Students', '#36bff0');
+
+    const performance = snapshot.analytics.semester_performance || [];
+    createChart(
+        'publicPerformanceChart',
+        'line',
+        performance.map(item => `Sem ${item.semester}`),
+        performance.map(item => item.average_sgpa),
+        'Average SGPA',
+        '#58e6b6',
+        { scales: { ...common.scales, y: { ...common.scales.y, max: 10, min: 0 } } }
+    );
+    const attendance = snapshot.analytics.attendance_distribution || [];
+    createChart('publicAttendanceChart', 'doughnut', attendance.map(item => item.range), attendance.map(item => item.count), 'Students', '#38c8f4', {
+        cutout: '68%',
+        scales: undefined
+    });
+    const packages = snapshot.analytics.package_distribution || [];
+    createChart('publicPlacementChart', 'bar', packages.map(item => item.range), packages.map(item => item.count), 'Verified placements', '#58e6b6');
+}
+
 // Official Department Public Website View
 function renderPublicWebsiteView() {
     const sub = state.publicSubTab || 'overview';
+    if (sub === 'digital_twin') return renderDigitalTwinDashboard();
+    const sectionNames = {
+        overview: 'Department profile & history',
+        faculty: 'Faculty digital directory',
+        academics: 'Academic programs & outcomes',
+        infrastructure: 'Labs & infrastructure',
+        placements: 'Placement intelligence',
+        research: 'Research & grants',
+        governance: 'Board of Studies & governance',
+        association: 'AIML Association activity',
+        gallery: 'Department gallery',
+        login_portal: 'Digital Twin sign-in',
+    };
 
     return `
-        <!-- Department Banner Hero Section -->
-        <section class="relative bg-gradient-to-br from-orange-50 via-white to-stone-100 py-12 border-b border-stone-200">
-            <div class="container mx-auto px-4 max-w-6xl">
-                <div class="flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+        <section class="twin-shell twin-public-page">
+            <div class="twin-content space-y-5">
+                <header class="twin-panel flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
                     <div>
-                        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-extrabold bg-orange-100 text-bec-orange border border-orange-200 mb-3">
-                            <i class="fa-solid fa-circle-check"></i> Autonomous UG Programme • Established 2020
-                        </div>
-                        <h1 class="text-3xl sm:text-4xl font-extrabold text-slate-900 tracking-tight leading-tight">
-                            Artificial Intelligence & Machine Learning
-                        </h1>
-                        <p class="text-base text-slate-700 font-medium mt-2">
-                            Shaping Intelligent Minds for a Smarter Tomorrow
-                        </p>
+                        <div class="twin-eyebrow"><span class="twin-dot"></span> BEC AIML · DEPARTMENT DIGITAL TWIN</div>
+                        <h1 class="mt-2 text-2xl font-extrabold text-white font-heading">${sectionNames[sub] || 'Department systems'}</h1>
+                        <p class="mt-1 text-xs twin-muted">Basaveshwar Engineering College, Bagalkote · Live connected department platform</p>
                     </div>
-
-                    <!-- Quick Facts Badges -->
-                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 w-full md:w-auto text-center">
-                        <div class="bg-white p-3 rounded-xl border border-stone-200 shadow-2xs">
-                            <div class="text-[10px] font-bold text-slate-500 uppercase">Sanctioned Intake</div>
-                            <div class="text-xl font-extrabold text-bec-orange mt-0.5">60</div>
-                        </div>
-                        <div class="bg-white p-3 rounded-xl border border-stone-200 shadow-2xs">
-                            <div class="text-[10px] font-bold text-slate-500 uppercase">Programme</div>
-                            <div class="text-xl font-extrabold text-bec-orange mt-0.5">B.E. 4 Yrs</div>
-                        </div>
-                        <div class="bg-white p-3 rounded-xl border border-stone-200 shadow-2xs">
-                            <div class="text-[10px] font-bold text-slate-500 uppercase">Doctorates</div>
-                            <div class="text-xl font-extrabold text-bec-orange mt-0.5">02</div>
-                        </div>
-                        <div class="bg-white p-3 rounded-xl border border-stone-200 shadow-2xs">
-                            <div class="text-[10px] font-bold text-slate-500 uppercase">Faculty Strength</div>
-                            <div class="text-xl font-extrabold text-bec-orange mt-0.5">08</div>
-                        </div>
-                    </div>
+                    <button onclick="enterDigitalTwin();" class="twin-control-button rounded-lg px-4 py-2 text-xs font-bold">
+                        <i class="fa-solid fa-cubes-stacked mr-1"></i> Back to Twin Control Room
+                    </button>
+                </header>
+                <div class="twin-public-content">
+                    ${sub === 'overview' ? renderPublicOverviewTab() : ''}
+                    ${sub === 'faculty' ? renderPublicFacultyTab() : ''}
+                    ${sub === 'academics' ? renderPublicAcademicsTab() : ''}
+                    ${sub === 'infrastructure' ? renderPublicInfrastructureTab() : ''}
+                    ${sub === 'placements' ? renderPublicPlacementsTab() : ''}
+                    ${sub === 'research' ? renderPublicResearchTab() : ''}
+                    ${sub === 'governance' ? renderPublicGovernanceTab() : ''}
+                    ${sub === 'association' ? renderPublicAssociationTab() : ''}
+                    ${sub === 'gallery' ? renderPublicGalleryTab() : ''}
+                    ${sub === 'login_portal' ? renderLoginPage() : ''}
                 </div>
             </div>
         </section>
-
-        <!-- Main Body Content Section -->
-        <div class="container mx-auto px-4 max-w-6xl py-10">
-            ${sub === 'overview' ? renderPublicOverviewTab() : ''}
-            ${sub === 'faculty' ? renderPublicFacultyTab() : ''}
-            ${sub === 'academics' ? renderPublicAcademicsTab() : ''}
-            ${sub === 'infrastructure' ? renderPublicInfrastructureTab() : ''}
-            ${sub === 'placements' ? renderPublicPlacementsTab() : ''}
-            ${sub === 'research' ? renderPublicResearchTab() : ''}
-            ${sub === 'governance' ? renderPublicGovernanceTab() : ''}
-            ${sub === 'association' ? renderPublicAssociationTab() : ''}
-            ${sub === 'gallery' ? renderPublicGalleryTab() : ''}
-            ${sub === 'login_portal' ? renderLoginPage() : ''}
-        </div>
     `;
 }
 
@@ -580,11 +959,11 @@ function renderPublicOverviewTab() {
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                     <div class="p-4 bg-orange-50/50 rounded-xl border border-orange-200/80 space-y-1">
                         <div class="font-bold text-bec-orange text-sm">🔥 Outstanding placement achievement (2025-26)</div>
-                        <p class="text-slate-700">Mr. Suryaditya secured a Software Engineer position at Palo Alto Networks with a CTC of ₹37 LPA — one of the highest placement packages of the department.</p>
+                        <p class="text-slate-700">Department placement records are tracked in the Digital Twin and summarized publicly without exposing individual student identities.</p>
                     </div>
                     <div class="p-4 bg-stone-50 rounded-xl border border-stone-200 space-y-1">
                         <div class="font-bold text-slate-900 text-sm">📄 International research recognition</div>
-                        <p class="text-slate-700">Students Chinnu Kumbar, Rakshitha Chimmalagi and Aliza Pathan presented "XAI-Driven Glaucoma Detection on Android Devices Using Retinal Fundus Photography" at ICDTE-2025 (RV Institute of Technology and Management, Bengaluru), with proceedings published by Springer.</p>
+                        <p class="text-slate-700">A student research team presented an explainable-AI glaucoma screening project at ICDTE-2025; the proceedings were published by Springer.</p>
                     </div>
                     <div class="p-4 bg-stone-50 rounded-xl border border-stone-200 space-y-1">
                         <div class="font-bold text-slate-900 text-sm">🚀 NAIN 2.0 startup success</div>
@@ -609,7 +988,7 @@ function renderPublicFacultyTab() {
             qual: 'Ph.D. in Computer Science & Engg.', 
             spec: 'Machine Learning, Deep Learning, Image Processing & Pattern Recognition', 
             email: 'hod.aiml@becbgk.edu',
-            photo: '/static/images/faculty/dr-bharati-m-reshmi.svg',
+            photo: 'https://pub-11b7012f1df548e482ac3763e2712496.r2.dev/departments/aiml/faculty/bharati-m-reshmi.webp',
             isHOD: true
         },
         { 
@@ -650,7 +1029,7 @@ function renderPublicFacultyTab() {
             qual: 'M.Tech', 
             spec: 'Web Technologies, Data Engineering', 
             email: 'laxmi.aiml@becbgk.edu',
-            photo: '/static/images/faculty/prof-laxmi-m-muttappanavar.svg'
+            photo: 'https://pub-11b7012f1df548e482ac3763e2712496.r2.dev/departments/aiml/faculty/laxmi-muttappanavar.webp'
         },
         { 
             name: 'Prof. Ashok S. Patil', 
@@ -707,7 +1086,7 @@ function renderPublicFacultyTab() {
                                      alt="${f.name}" 
                                      loading="lazy"
                                      onerror="this.onerror=null; this.style.display='none'; this.nextElementSibling.style.display='flex';"
-                                     class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ease-out">
+                                     class="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-500 ease-out">
                                 
                                 <!-- Fallback Card (if photo loading or offline) -->
                                 <div class="hidden absolute inset-0 bg-gradient-to-br from-bec-orange via-orange-600 to-slate-900 text-white flex flex-col items-center justify-center p-4 text-center">
@@ -853,129 +1232,15 @@ function renderPublicAcademicsTab() {
                 </div>
             </div>
 
-            <!-- Official Provisional List of Eligible B.E. 7th Semester Students (2026-27 Batch) -->
             <div class="bg-white p-6 rounded-2xl border border-stone-200 shadow-sm space-y-4">
-                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b pb-4">
-                    <div>
-                        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[10px] font-extrabold bg-amber-100 text-bec-orange border border-amber-200 mb-1">
-                            <i class="fa-solid fa-clipboard-check"></i> Academic Year 2026–27 • Provisional List 1
-                        </div>
-                        <h3 class="text-lg font-extrabold text-slate-900 font-heading">
-                            Provisional List of Students Eligible to B.E. VII Semester
-                        </h3>
-                        <p class="text-xs text-slate-500">Basaveshwar Engineering College, Bagalkote • AIML Department (CGPA &amp; Backlog Records)</p>
-                    </div>
-                    <div class="flex items-center gap-2">
-                        <span class="px-3 py-1.5 bg-emerald-100 text-emerald-800 font-extrabold text-xs rounded-xl border border-emerald-200">
-                            <i class="fa-solid fa-users mr-1"></i> 55 Eligible Students Registered
-                        </span>
-                    </div>
-                </div>
-
-                <!-- Student List Table -->
-                <div class="overflow-x-auto max-h-[600px] custom-scrollbar">
-                    <table class="w-full text-left text-xs">
-                        <thead class="bg-slate-900 text-white font-bold sticky top-0 z-10">
-                            <tr>
-                                <th class="p-3 text-center">Sl. No</th>
-                                <th class="p-3">USN</th>
-                                <th class="p-3">Name of the Student</th>
-                                <th class="p-3 text-center">Sem</th>
-                                <th class="p-3 text-center">CGPA</th>
-                                <th class="p-3 text-center">Current Backlogs</th>
-                                <th class="p-3 text-center">History of Backlogs</th>
-                                <th class="p-3">Eligibility Status</th>
-                            </tr>
-                        </thead>
-                        <tbody class="divide-y text-slate-700 font-medium">
-                            ${getOfficial7thSemStudentsList().map(s => `
-                                <tr class="hover:bg-amber-50/50 transition">
-                                    <td class="p-3 text-slate-500 font-bold text-center">${s.sl}</td>
-                                    <td class="p-3 font-mono font-bold text-bec-orange">${s.usn}</td>
-                                    <td class="p-3 font-bold text-slate-900">${s.name}</td>
-                                    <td class="p-3 text-center font-bold">${s.sem}th</td>
-                                    <td class="p-3 text-center font-bold ${s.cgpa >= 8.5 ? 'text-emerald-700 font-black' : (s.cgpa < 6.0 ? 'text-rose-600 font-bold' : 'text-slate-800')}">${s.cgpa.toFixed(2)}</td>
-                                    <td class="p-3 text-center font-bold ${s.curBack > 0 ? 'text-rose-600 font-extrabold bg-rose-50 rounded-lg' : 'text-slate-500'}">${s.curBack}</td>
-                                    <td class="p-3 text-center font-bold ${s.histBack > 0 ? 'text-amber-700' : 'text-slate-500'}">${s.histBack}</td>
-                                    <td class="p-3">
-                                        ${s.curBack === 0 ? `
-                                            <span class="px-2.5 py-1 bg-emerald-100 text-emerald-800 text-[10px] font-extrabold rounded-full inline-flex items-center gap-1">
-                                                <i class="fa-solid fa-circle-check text-[9px]"></i> Eligible (Regular)
-                                            </span>
-                                        ` : `
-                                            <span class="px-2.5 py-1 bg-amber-100 text-amber-900 text-[10px] font-extrabold rounded-full inline-flex items-center gap-1">
-                                                <i class="fa-solid fa-triangle-exclamation text-[9px]"></i> Eligible (${s.curBack} Backlog)
-                                            </span>
-                                        `}
-                                    </td>
-                                </tr>
-                            `).join('')}
-                        </tbody>
-                    </table>
-                </div>
+                <h3 class="text-lg font-extrabold text-slate-900 font-heading">Cohort analytics</h3>
+                <p class="text-xs text-slate-600">Cohort counts and performance bands are available in the live Department Digital Twin. Individual eligibility, CGPA, backlog, and USN records are restricted to authorized users.</p>
+                <button onclick="state.publicSubTab = 'digital_twin'; renderApp();" class="bg-bec-navy hover:bg-slate-800 text-white px-4 py-2 rounded-lg text-xs font-bold">
+                    <i class="fa-solid fa-chart-line mr-1"></i> Open live cohort analytics
+                </button>
             </div>
         </div>
     `;
-}
-
-function getOfficial7thSemStudentsList() {
-    return [
-        { sl: 1, usn: "2BA22AI044", name: "SPURTI DUNDAPPA UMTAR", sem: 7, cgpa: 5.32, curBack: 11, histBack: 19 },
-        { sl: 2, usn: "2BA23AI001", name: "ABHISHEK SINDAGI", sem: 7, cgpa: 7.84, curBack: 0, histBack: 0 },
-        { sl: 3, usn: "2BA23AI002", name: "AISHWARYA MALLIKARJUN ANDODAGI", sem: 7, cgpa: 8.18, curBack: 0, histBack: 0 },
-        { sl: 4, usn: "2BA23AI005", name: "ANAGHA BELAGALI", sem: 7, cgpa: 8.80, curBack: 0, histBack: 0 },
-        { sl: 5, usn: "2BA23AI006", name: "APPAJI BASAPPA MARANUR", sem: 7, cgpa: 7.39, curBack: 0, histBack: 1 },
-        { sl: 6, usn: "2BA23AI007", name: "ASHWINI RANGAPPA GIRIYANNAVAR", sem: 7, cgpa: 7.94, curBack: 0, histBack: 1 },
-        { sl: 7, usn: "2BA23AI008", name: "BALARAJKUMAR MALLIKARJUN RADDY", sem: 7, cgpa: 6.59, curBack: 0, histBack: 5 },
-        { sl: 8, usn: "2BA23AI009", name: "BASAVARAJ DEVAGIRI", sem: 7, cgpa: 6.73, curBack: 0, histBack: 3 },
-        { sl: 9, usn: "2BA23AI010", name: "BHAVANA", sem: 7, cgpa: 7.88, curBack: 0, histBack: 0 },
-        { sl: 10, usn: "2BA23AI011", name: "BHOOMI ASAPUR", sem: 7, cgpa: 7.12, curBack: 0, histBack: 1 },
-        { sl: 11, usn: "2BA23AI014", name: "CHINMAYI SHRINIVAS MULLUR", sem: 7, cgpa: 7.54, curBack: 0, histBack: 0 },
-        { sl: 12, usn: "2BA23AI015", name: "DEEPA SIDDAPPA MUTTAGI", sem: 7, cgpa: 8.21, curBack: 0, histBack: 0 },
-        { sl: 13, usn: "2BA23AI016", name: "DRUVA KITTUR", sem: 7, cgpa: 8.03, curBack: 0, histBack: 1 },
-        { sl: 14, usn: "2BA23AI017", name: "HOUSABAI BHOSALE", sem: 7, cgpa: 9.15, curBack: 0, histBack: 0 },
-        { sl: 15, usn: "2BA23AI019", name: "INAYATALLA KURESHI", sem: 7, cgpa: 7.57, curBack: 0, histBack: 0 },
-        { sl: 16, usn: "2BA23AI020", name: "KEERTANA CHANNAYYA HIREMATH", sem: 7, cgpa: 7.97, curBack: 0, histBack: 0 },
-        { sl: 17, usn: "2BA23AI022", name: "MEGHANA MOHAN GONDI", sem: 7, cgpa: 8.44, curBack: 0, histBack: 0 },
-        { sl: 18, usn: "2BA23AI023", name: "NAGESH", sem: 7, cgpa: 6.55, curBack: 0, histBack: 2 },
-        { sl: 19, usn: "2BA23AI024", name: "NAVEEN S HAVALDAR", sem: 7, cgpa: 5.89, curBack: 0, histBack: 8 },
-        { sl: 20, usn: "2BA23AI025", name: "NAYAN P HALAGATTI", sem: 7, cgpa: 6.88, curBack: 0, histBack: 1 },
-        { sl: 21, usn: "2BA23AI026", name: "PALLAVI RAMAPPA KENCHARADDI", sem: 7, cgpa: 7.01, curBack: 0, histBack: 1 },
-        { sl: 22, usn: "2BA23AI027", name: "PAVAN", sem: 7, cgpa: 6.53, curBack: 0, histBack: 2 },
-        { sl: 23, usn: "2BA23AI029", name: "PAVANKUMAR MALLIKARJUN YARAGOPPA", sem: 7, cgpa: 7.05, curBack: 0, histBack: 1 },
-        { sl: 24, usn: "2BA23AI030", name: "POORVI G AMBEKAR", sem: 7, cgpa: 7.83, curBack: 0, histBack: 0 },
-        { sl: 25, usn: "2BA23AI032", name: "PRAMODINI VENKANAGOUDA GOUDAR", sem: 7, cgpa: 8.37, curBack: 0, histBack: 0 },
-        { sl: 26, usn: "2BA23AI033", name: "PREETI KATTI", sem: 7, cgpa: 8.56, curBack: 0, histBack: 0 },
-        { sl: 27, usn: "2BA23AI034", name: "PRIYANKA G", sem: 7, cgpa: 6.26, curBack: 3, histBack: 8 },
-        { sl: 28, usn: "2BA23AI035", name: "RAHUL KETAN SAVLA", sem: 7, cgpa: 7.88, curBack: 0, histBack: 0 },
-        { sl: 29, usn: "2BA23AI036", name: "RAKSHIT SHANKARAGOUD PATIL", sem: 7, cgpa: 6.36, curBack: 0, histBack: 4 },
-        { sl: 30, usn: "2BA23AI037", name: "RANJITA MALLIKARJUN JULPI", sem: 7, cgpa: 8.81, curBack: 0, histBack: 0 },
-        { sl: 31, usn: "2BA23AI038", name: "SAHANA RAJASHEKHAR NAIKAR", sem: 7, cgpa: 7.70, curBack: 0, histBack: 1 },
-        { sl: 32, usn: "2BA23AI039", name: "SAHANA SINNUR", sem: 7, cgpa: 8.30, curBack: 0, histBack: 0 },
-        { sl: 33, usn: "2BA23AI040", name: "SAMARTH PRAVEEN GAVADE", sem: 7, cgpa: 5.89, curBack: 4, histBack: 10 },
-        { sl: 34, usn: "2BA23AI043", name: "SANDESH JOSHI", sem: 7, cgpa: 8.07, curBack: 0, histBack: 0 },
-        { sl: 35, usn: "2BA23AI045", name: "SHANKAR BASAPPA DHARWAD", sem: 7, cgpa: 7.37, curBack: 0, histBack: 1 },
-        { sl: 36, usn: "2BA23AI048", name: "SHIV YOGANAND PAWADASHETTI", sem: 7, cgpa: 7.67, curBack: 0, histBack: 1 },
-        { sl: 37, usn: "2BA23AI049", name: "SHIVANI R HATTI", sem: 7, cgpa: 7.80, curBack: 0, histBack: 2 },
-        { sl: 38, usn: "2BA23AI050", name: "SHRADDHA UMAKANT ADAHALLI", sem: 7, cgpa: 6.98, curBack: 0, histBack: 3 },
-        { sl: 39, usn: "2BA23AI051", name: "SHREYAS CHAVADI", sem: 7, cgpa: 8.53, curBack: 0, histBack: 0 },
-        { sl: 40, usn: "2BA23AI052", name: "SINCHANA S M", sem: 7, cgpa: 7.67, curBack: 0, histBack: 0 },
-        { sl: 41, usn: "2BA23AI053", name: "SNEHA SUNIL PATIL", sem: 7, cgpa: 8.71, curBack: 0, histBack: 0 },
-        { sl: 42, usn: "2BA23AI054", name: "SUNIL SIDDAPPA ANKALI", sem: 7, cgpa: 5.94, curBack: 1, histBack: 5 },
-        { sl: 43, usn: "2BA23AI056", name: "TUBATASNEEM SHOUKATALI WATCHMAKER", sem: 7, cgpa: 8.52, curBack: 0, histBack: 0 },
-        { sl: 44, usn: "2BA23AI057", name: "VAISHNAVI", sem: 7, cgpa: 6.80, curBack: 0, histBack: 5 },
-        { sl: 45, usn: "2BA23AI058", name: "VARSHA UNKI", sem: 7, cgpa: 8.99, curBack: 0, histBack: 0 },
-        { sl: 46, usn: "2BA23AI060", name: "VIJETA M MYAGERI", sem: 7, cgpa: 6.14, curBack: 0, histBack: 12 },
-        { sl: 47, usn: "2BA23AI061", name: "VIKAS GURURAJ AMARAPPAGOL", sem: 7, cgpa: 6.98, curBack: 0, histBack: 5 },
-        { sl: 48, usn: "2BA23AI062", name: "VIKAS NARAGUND", sem: 7, cgpa: 5.98, curBack: 1, histBack: 11 },
-        { sl: 49, usn: "2BA23AI063", name: "VITTAL SANJEEV YALLUR", sem: 7, cgpa: 5.46, curBack: 13, histBack: 15 },
-        { sl: 50, usn: "2BA24AI400", name: "BASAMMA", sem: 7, cgpa: 7.53, curBack: 1, histBack: 1 },
-        { sl: 51, usn: "2BA24AI401", name: "GIRISHGOWDA VENKANAGOWDA PATIL", sem: 7, cgpa: 7.66, curBack: 0, histBack: 0 },
-        { sl: 52, usn: "2BA24AI402", name: "PRASANNA SANTOSH AILI", sem: 7, cgpa: 6.06, curBack: 0, histBack: 1 },
-        { sl: 53, usn: "2BA24AI403", name: "RANJITA MADIWALAR", sem: 7, cgpa: 7.03, curBack: 1, histBack: 1 },
-        { sl: 54, usn: "2BA24AI404", name: "SHIVUKUMAR KANNUR", sem: 7, cgpa: 6.46, curBack: 3, histBack: 3 },
-        { sl: 55, usn: "2BA24AI405", name: "SOHAIL I H", sem: 7, cgpa: 8.49, curBack: 0, histBack: 0 }
-    ];
 }
 
 // 4. Infrastructure Tab Content
@@ -1008,25 +1273,38 @@ function renderPublicInfrastructureTab() {
     `;
 }
 
-// 5. Placements Tab Content (With Full 2026 Batch Department Breakdown & Cell Details)
+// 5. Aggregate public placement view; individual student outcomes are private.
 function renderPublicPlacementsTab() {
+    const metrics = state.publicTwin ? state.publicTwin.metrics : {};
+    const placementSummary = state.publicTwin ? state.publicTwin.placement_summary : null;
+    const confirmedAverage = placementSummary && placementSummary.average_package_lpa != null
+        ? placementSummary.average_package_lpa
+        : metrics.average_package_lpa;
+    const batchAnalytics = placementSummary ? placementSummary.batch_analytics || [] : [];
+    const batchTableRows = batchAnalytics.map(batch => `
+        <tr>
+            <td class="p-3 font-bold text-slate-900">${batch.batch} Batch</td>
+            <td class="p-3">${batch.total_records}</td>
+            <td class="p-3">${batch.confirmed_package_records}</td>
+            <td class="p-3 font-bold text-emerald-700">${batch.average_package_lpa == null ? '—' : `₹${batch.average_package_lpa} LPA`}</td>
+            <td class="p-3 font-bold text-bec-orange">${batch.highest_package_lpa == null ? '—' : `₹${batch.highest_package_lpa} LPA`}</td>
+        </tr>
+    `).join('');
     const deptData = [
-        { dept: 'EC', eligible: 135, placed: 121, offers: 140 },
-        { dept: 'CS', eligible: 110, placed: 116, offers: 105 },
-        { dept: 'AIML', eligible: 60, placed: 52, offers: 65, highlight: true },
-        { dept: 'ME', eligible: 50, placed: 24, offers: 13 },
-        { dept: 'EEE', eligible: 22, placed: 95, offers: 79 },
-        { dept: 'BT', eligible: 32, placed: 51, offers: 39 },
-        { dept: 'CV', eligible: 30, placed: 37, offers: 36 },
-        { dept: 'MCA', eligible: 04, placed: 93, offers: 60 },
-        { dept: 'MBA', eligible: 13, placed: 65, offers: 50 }
+        {
+            dept: 'AIML',
+            eligible: metrics.final_year_students || 0,
+            placed: metrics.placed_final_year_students || 0,
+            offers: metrics.verified_placements || 0,
+            highlight: true
+        }
     ];
 
     const exploreCards = [
         { title: 'Placement Policy', desc: 'Slot-wise recruitment process, CTC bands and general rules.', link: 'policy' },
         { title: 'Why Recruit Us', desc: 'What makes BEC students industry-ready hires.', link: 'why-recruit' },
         { title: 'Facilities', desc: 'Seminar halls, computer centres and interview rooms for drives.', link: 'facilities' },
-        { title: '2027 Eligible Students', desc: 'Department-wise list of students available for the 2027 batch.', link: 'eligible-2027' },
+        { title: 'Placement preparation', desc: 'Placement preparation resources and eligibility guidance for students.', link: 'preparation' },
         { title: 'Placement Brochure', desc: 'Download the complete recruiter brochure.', link: 'brochure' },
         { title: 'Contact the Cell', desc: 'Register your interest and reach the placement officers.', link: 'contact' }
     ];
@@ -1036,46 +1314,69 @@ function renderPublicPlacementsTab() {
             \u003c!-- Header Title --\u003e
             \u003cdiv class=\"bg-white p-6 rounded-2xl border border-stone-200 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4\"\u003e
                 \u003cdiv\u003e
-                    \u003ch2 class=\"text-2xl font-bold text-slate-900\"\u003eTraining \u0026 Placement Details\u003c/h2\u003e
-                    \u003cp class=\"text-slate-600 mt-1\"\u003e2026 Batch — Department Placement Outcomes \u0026 Recruitment Cell Overview.\u003c/p\u003e
+                    \u003ch2 class=\"text-2xl font-bold text-slate-900\"\u003ePlacement Intelligence\u003c/h2\u003e
+                    \u003cp class=\"text-slate-600 mt-1\"\u003eAggregate placement metrics and reported outcomes from the AIML placement list.\u003c/p\u003e
                 \u003c/div\u003e
                 \u003cdiv class=\"flex gap-2\"\u003e
-                    \u003cspan class=\"px-3 py-1 bg-orange-100 text-bec-orange font-extrabold text-xs rounded-full\"\u003eTop CTC: ₹37.0 LPA\u003c/span\u003e
-                    \u003cspan class=\"px-3 py-1 bg-emerald-100 text-emerald-800 font-extrabold text-xs rounded-full\"\u003eAIML Placed: 86.6%\u003c/span\u003e
+                    \u003cspan class=\"px-3 py-1 bg-orange-100 text-bec-orange font-extrabold text-xs rounded-full\"\u003eTop listed package: ${placementSummary && placementSummary.highest_package_lpa != null ? `₹${placementSummary.highest_package_lpa} LPA` : (metrics.highest_package_lpa == null ? 'Not recorded' : `₹${metrics.highest_package_lpa} LPA`)}\u003c/span\u003e
+                    \u003cspan class=\"px-3 py-1 bg-emerald-100 text-emerald-800 font-extrabold text-xs rounded-full\"\u003eFinal-year rate: ${metrics.placement_pct == null ? 'Not recorded' : `${metrics.placement_pct}%`}\u003c/span\u003e
                 \u003c/div\u003e
             \u003c/div\u003e
 
             \u003c!-- Top Overall Stat Cards --\u003e
             \u003cdiv class=\"grid grid-cols-2 sm:grid-cols-4 gap-4 text-center\"\u003e
                 \u003cdiv class=\"bg-white p-4 rounded-xl border border-stone-200 shadow-2xs\"\u003e
-                    \u003cdiv class=\"text-[10px] font-bold text-slate-500 uppercase\"\u003eEligible Students\u003c/div\u003e
-                    \u003cdiv class=\"text-2xl font-black text-slate-900 mt-1\"\u003e670\u003c/div\u003e
+                    \u003cdiv class=\"text-[10px] font-bold text-slate-500 uppercase\"\u003eFinal-year students\u003c/div\u003e
+                    \u003cdiv class=\"text-2xl font-black text-slate-900 mt-1\"\u003e${metrics.final_year_students == null ? '—' : metrics.final_year_students}\u003c/div\u003e
                 \u003c/div\u003e
                 \u003cdiv class=\"bg-white p-4 rounded-xl border border-stone-200 shadow-2xs\"\u003e
-                    \u003cdiv class=\"text-[10px] font-bold text-slate-500 uppercase\"\u003eStudents Placed\u003c/div\u003e
-                    \u003cdiv class=\"text-2xl font-black text-emerald-600 mt-1\"\u003e332\u003c/div\u003e
+                    \u003cdiv class=\"text-[10px] font-bold text-slate-500 uppercase\"\u003eFinal-year students placed\u003c/div\u003e
+                    \u003cdiv class=\"text-2xl font-black text-emerald-600 mt-1\"\u003e${metrics.placed_final_year_students == null ? '—' : metrics.placed_final_year_students}\u003c/div\u003e
                 \u003c/div\u003e
                 \u003cdiv class=\"bg-white p-4 rounded-xl border border-stone-200 shadow-2xs\"\u003e
-                    \u003cdiv class=\"text-[10px] font-bold text-slate-500 uppercase\"\u003ePlacement Offers (2026)\u003c/div\u003e
-                    \u003cdiv class=\"text-2xl font-black text-bec-orange mt-1\"\u003e450\u003c/div\u003e
+                    \u003cdiv class=\"text-[10px] font-bold text-slate-500 uppercase\"\u003eVerified placement records\u003c/div\u003e
+                    \u003cdiv class=\"text-2xl font-black text-bec-orange mt-1\"\u003e${metrics.verified_placements == null ? '—' : metrics.verified_placements}\u003c/div\u003e
                 \u003c/div\u003e
                 \u003cdiv class=\"bg-white p-4 rounded-xl border border-stone-200 shadow-2xs\"\u003e
-                    \u003cdiv class=\"text-[10px] font-bold text-slate-500 uppercase\"\u003eAverage Package\u003c/div\u003e
-                    \u003cdiv class=\"text-2xl font-black text-slate-900 mt-1\"\u003e₹4.0 LPA\u003c/div\u003e
+                    \u003cdiv class=\"text-[10px] font-bold text-slate-500 uppercase\"\u003eAverage package\u003c/div\u003e
+                    \u003cdiv class=\"text-2xl font-black text-slate-900 mt-1\"\u003e${confirmedAverage == null ? '—' : `₹${confirmedAverage} LPA`}\u003c/div\u003e
                 \u003c/div\u003e
+            \u003c/div\u003e
+
+            \u003cdiv class=\"bg-white p-6 rounded-2xl border border-stone-200 shadow-sm space-y-4\"\u003e
+                \u003cdiv class=\"flex flex-col md:flex-row md:items-end justify-between gap-3 border-b pb-3\"\u003e
+                    \u003cdiv\u003e
+                        \u003ch3 class=\"text-base font-bold text-slate-900\"\u003eAIML placement trends by batch\u003c/h3\u003e
+                        \u003cp class=\"text-[11px] text-slate-600 mt-1\"\u003eAggregate batch summaries from the supplied placement list; the records are not independently verified.\u003c/p\u003e
+                    \u003c/div\u003e
+                    \u003cdiv class=\"text-right\"\u003e
+                        \u003cdiv class=\"text-[10px] font-bold text-slate-500 uppercase\"\u003eAverage listed package\u003c/div\u003e
+                        \u003cdiv class=\"text-2xl font-black text-emerald-700\"\u003e${confirmedAverage == null ? '—' : `₹${confirmedAverage} LPA`}\u003c/div\u003e
+                    \u003c/div\u003e
+                \u003c/div\u003e
+                <p class="text-[10px] text-slate-500">${placementSummary ? placementSummary.calculation_basis : 'Monthly stipends and package-not-listed offers are excluded.'} Individual names and offer details are restricted to authorized staff.</p>
+                \u003cdiv class=\"overflow-x-auto\"\u003e
+                    \u003ctable class=\"w-full text-left text-[11px]\"\u003e
+                        \u003cthead class=\"bg-stone-50 border-b text-slate-800\"\u003e
+                            \u003ctr\u003e\u003cth class=\"p-3\"\u003eBatch\u003c/th\u003e\u003cth class=\"p-3\"\u003eRecords\u003c/th\u003e\u003cth class=\"p-3\"\u003eRecords with listed LPA\u003c/th\u003e\u003cth class=\"p-3\"\u003eAverage package\u003c/th\u003e\u003cth class=\"p-3\"\u003eHighest package\u003c/th\u003e\u003c/tr\u003e
+                        \u003c/thead\u003e
+                        \u003ctbody class=\"divide-y text-slate-700\"\u003e${batchTableRows}\u003c/tbody\u003e
+                    \u003c/table\u003e
+                \u003c/div\u003e
+                \u003cp class=\"text-[10px] text-slate-500\"\u003eCandidate names and individual offers are restricted to authorized HOD and Faculty accounts.\u003c/p\u003e
             \u003c/div\u003e
 
             \u003c!-- 2026 Batch — Department Breakdown Card --\u003e
             \u003cdiv class=\"bg-white p-6 rounded-2xl border border-stone-200 shadow-sm space-y-4\"\u003e
                 \u003cdiv class=\"flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b pb-3\"\u003e
-                    \u003ch3 class=\"text-base font-bold text-slate-900\"\u003e2026 Batch — Department Breakdown\u003c/h3\u003e
+                    \u003ch3 class=\"text-base font-bold text-slate-900\"\u003eCurrent AIML cohort placement summary\u003c/h3\u003e
                     \u003cdiv class=\"flex items-center gap-4 text-[11px] font-semibold\"\u003e
                         \u003cspan class=\"flex items-center gap-1.5\"\u003e\u003cspan class=\"w-3 h-3 rounded bg-slate-300\"\u003e\u003c/span\u003e Eligible Students\u003c/span\u003e
                         \u003cspan class=\"flex items-center gap-1.5\"\u003e\u003cspan class=\"w-3 h-3 rounded bg-emerald-500\"\u003e\u003c/span\u003e Students Placed\u003c/span\u003e
-                        \u003cspan class=\"flex items-center gap-1.5\"\u003e\u003cspan class=\"w-3 h-3 rounded bg-bec-orange\"\u003e\u003c/span\u003e Placement Offers\u003c/span\u003e
+                        \u003cspan class=\"flex items-center gap-1.5\"\u003e\u003cspan class=\"w-3 h-3 rounded bg-bec-orange\"\u003e\u003c/span\u003e Verified placement records\u003c/span\u003e
                     \u003c/div\u003e
                 \u003c/div\u003e
-                \u003cp class=\"text-slate-600 text-[11px]\"\u003eEligible students, students placed and offers received, per department:\u003c/p\u003e
+                \u003cp class=\"text-slate-600 text-[11px]\"\u003eOnly aggregate metrics from approved placement records are shown. Individual student identities are available only to authorized users.\u003c/p\u003e
 
                 \u003c!-- Department Table \u0026 Bar Highlights --\u003e
                 \u003cdiv class=\"overflow-x-auto\"\u003e
@@ -1104,45 +1405,12 @@ function renderPublicPlacementsTab() {
                 \u003c/div\u003e
             \u003c/div\u003e
 
-            \u003c!-- Verified AIML Top Offers Table --\u003e
             \u003cdiv class=\"bg-white p-6 rounded-2xl border border-stone-200 shadow-sm space-y-3\"\u003e
-                \u003ch3 class=\"text-sm font-bold text-slate-900 uppercase tracking-wider text-bec-orange\"\u003eVerified AIML Student Placement Achievements\u003c/h3\u003e
-                \u003cdiv class=\"overflow-x-auto\"\u003e
-                    \u003ctable class=\"w-full text-left\"\u003e
-                        \u003cthead class=\"bg-stone-50 text-slate-800 font-bold border-b\"\u003e
-                            \u003ctr\u003e
-                                \u003cth class=\"p-3\"\u003eStudent Name\u003c/th\u003e
-                                \u003cth class=\"p-3\"\u003eUSN\u003c/th\u003e
-                                \u003cth class=\"p-3\"\u003eCompany Name\u003c/th\u003e
-                                \u003cth class=\"p-3\"\u003eJob Role\u003c/th\u003e
-                                \u003cth class=\"p-3\"\u003ePackage (LPA)\u003c/th\u003e
-                            \u003c/tr\u003e
-                        \u003c/thead\u003e
-                        \u003ctbody class=\"divide-y text-slate-700\"\u003e
-                            \u003ctr class=\"bg-orange-50/40\"\u003e
-                                \u003ctd class=\"p-3 font-bold text-bec-orange\"\u003eMr. Suryaditya\u003c/td\u003e
-                                \u003ctd class=\"p-3 font-mono\"\u003e2BA22AI055\u003c/td\u003e
-                                \u003ctd class=\"p-3 font-bold\"\u003ePalo Alto Networks\u003c/td\u003e
-                                \u003ctd class=\"p-3\"\u003eSoftware Engineer\u003c/td\u003e
-                                \u003ctd class=\"p-3 font-extrabold text-emerald-700 text-sm\"\u003e37.0 LPA\u003c/td\u003e
-                            \u003c/tr\u003e
-                            \u003ctr\u003e
-                                \u003ctd class=\"p-3 font-bold\"\u003eRahul Sharma\u003c/td\u003e
-                                \u003ctd class=\"p-3 font-mono\"\u003e2BA22AI042\u003c/td\u003e
-                                \u003ctd class=\"p-3 font-semibold\"\u003eBosch Global Software\u003c/td\u003e
-                                \u003ctd class=\"p-3\"\u003eAI \u0026 Robotics Engineer\u003c/td\u003e
-                                \u003ctd class=\"p-3 font-bold text-slate-900\"\u003e9.5 LPA\u003c/td\u003e
-                            \u003c/tr\u003e
-                            \u003ctr\u003e
-                                \u003ctd class=\"p-3 font-bold\"\u003ePriya Kulkarni\u003c/td\u003e
-                                \u003ctd class=\"p-3 font-mono\"\u003e2BA22AI038\u003c/td\u003e
-                                \u003ctd class=\"p-3 font-semibold\"\u003eInfosys Limited\u003c/td\u003e
-                                \u003ctd class=\"p-3\"\u003eSpecialist Programmer - AI\u003c/td\u003e
-                                \u003ctd class=\"p-3 font-bold text-slate-900\"\u003e9.5 LPA\u003c/td\u003e
-                            \u003c/tr\u003e
-                        \u003c/tbody\u003e
-                    \u003c/table\u003e
-                \u003c/div\u003e
+                \u003ch3 class=\"text-sm font-bold text-slate-900 uppercase tracking-wider text-bec-orange\"\u003ePlacement outcome distribution\u003c/h3\u003e
+                \u003cp class=\"text-xs text-slate-600\"\u003ePackage bands and placement counts are available in the department Digital Twin analytics. Individual names, USNs, companies, and offers are restricted to authenticated department roles.\u003c/p\u003e
+                \u003cbutton onclick=\"state.publicSubTab = 'digital_twin'; renderApp();\" class=\"bg-bec-navy hover:bg-slate-800 text-white px-4 py-2 rounded-lg text-xs font-bold\"\u003e
+                    \u003ci class=\"fa-solid fa-chart-column mr-1\"\u003e\u003c/i\u003e View aggregate placement chart
+                \u003c/button\u003e
             \u003c/div\u003e
 
             \u003c!-- About Training \u0026 Placement Cell \u0026 Accreditation \u0026 Rankings --\u003e
@@ -1228,7 +1496,7 @@ function renderPublicResearchTab() {
                 <div class="bg-white p-6 rounded-2xl border border-stone-200 shadow-sm space-y-3">
                     <div class="text-xs font-bold text-bec-orange uppercase">Springer ICDTE-2025 Paper</div>
                     <h3 class="font-bold text-sm text-slate-900">XAI-Driven Glaucoma Detection on Android Devices Using Retinal Fundus Photography</h3>
-                    <p class="text-slate-600">Authors: Chinnu Kumbar, Rakshitha Chimmalagi and Aliza Pathan. Presented at RVITM Bengaluru and published by Springer.</p>
+                    <p class="text-slate-600">A department student research team presented this work at RVITM Bengaluru; the proceedings were published by Springer.</p>
                 </div>
             </div>
         </div>
@@ -1574,7 +1842,7 @@ function renderLoginPage() {
                 <div class="w-14 h-14 rounded-2xl bg-gradient-to-br from-amber-500 to-bec-orange text-white mx-auto flex items-center justify-center text-2xl font-black shadow-lg mb-3">
                     <i class="fa-solid fa-graduation-cap"></i>
                 </div>
-                <h2 class="text-xl font-bold text-slate-900 font-heading">AIML Department Operational Portal</h2>
+                <h2 class="text-xl font-bold text-slate-900 font-heading">Digital Twin Operations</h2>
                 <p class="text-xs text-slate-500 mt-1">Basaveshwar Engineering College, Bagalkote</p>
             </div>
 
@@ -1965,10 +2233,10 @@ function renderHODCommandCenter() {
             <div class="bg-gradient-to-r from-bec-navy via-slate-900 to-bec-navy rounded-2xl p-6 text-white shadow-xl border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div>
                     <h2 class="text-2xl font-extrabold tracking-tight flex items-center gap-2">
-                        AIML DEPARTMENT COMMAND CENTER
-                        <span class="text-xs bg-gold-500 text-slate-950 font-bold px-2.5 py-0.5 rounded-full uppercase">HOD Authority</span>
+                        AIML DEPARTMENT DIGITAL TWIN
+                        <span class="text-xs bg-gold-500 text-slate-950 font-bold px-2.5 py-0.5 rounded-full uppercase">${state.user.role} Access</span>
                     </h2>
-                    <p class="text-xs text-slate-300 mt-1">Real-time operational monitoring for Basaveshwar Engineering College</p>
+                    <p class="text-xs text-slate-300 mt-1">Connected department records · live analytical snapshot · last sync ${state.metrics.synchronization ? new Date(state.metrics.synchronization.last_synchronized_at).toLocaleTimeString() : 'now'}</p>
                 </div>
                 <div class="flex items-center gap-2">
                     <button onclick="fetchHODMetrics(); showToast('Metrics updated', 'success');" class="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs px-3.5 py-2 rounded-lg font-medium border border-slate-700 transition">
@@ -1985,7 +2253,7 @@ function renderHODCommandCenter() {
                 <div class="bg-white p-4 rounded-xl border border-stone-200 shadow-2xs">
                     <div class="font-bold text-slate-500 uppercase">Total Students</div>
                     <div class="text-2xl font-extrabold text-slate-900 mt-1">${m.total_students}</div>
-                    <div class="text-[10px] text-emerald-600 font-semibold mt-1">Enrolled 3rd-8th Sem</div>
+                    <div class="text-[10px] text-emerald-600 font-semibold mt-1">Recorded student profiles</div>
                 </div>
                 <div class="bg-white p-4 rounded-xl border border-stone-200 shadow-2xs">
                     <div class="font-bold text-slate-500 uppercase">Total Faculty</div>
@@ -1999,8 +2267,8 @@ function renderHODCommandCenter() {
                 </div>
                 <div class="bg-white p-4 rounded-xl border border-stone-200 shadow-2xs">
                     <div class="font-bold text-slate-500 uppercase">Placement %</div>
-                    <div class="text-2xl font-extrabold text-emerald-600 mt-1">${m.placement_pct}%</div>
-                    <div class="text-[10px] text-slate-500 mt-1">Max CTC: 37 LPA</div>
+                    <div class="text-2xl font-extrabold text-emerald-600 mt-1">${m.placement_pct == null ? '—' : `${m.placement_pct}%`}</div>
+                    <div class="text-[10px] text-slate-500 mt-1">Highest recorded: ${m.highest_package_lpa == null ? '—' : `${m.highest_package_lpa} LPA`}</div>
                 </div>
                 <div class="bg-white p-4 rounded-xl border border-stone-200 shadow-2xs">
                     <div class="font-bold text-slate-500 uppercase">Average CGPA</div>
@@ -2085,39 +2353,43 @@ async function fetchHODMetrics() {
 }
 
 function initDashboardCharts() {
-    if (!state.metrics) return;
+    if (!state.metrics || typeof Chart === 'undefined') return;
     const cgpaData = state.metrics.analytics.cgpa_distribution;
     const pkgData = state.metrics.analytics.package_distribution;
 
     const ctx1 = document.getElementById('cgpaChart');
     if (ctx1) {
-        new Chart(ctx1, {
+        const existingChart = Chart.getChart(ctx1);
+        if (existingChart) existingChart.destroy();
+        state.dashboardCharts.push(new Chart(ctx1, {
             type: 'doughnut',
             data: {
                 labels: cgpaData.map(d => d.range),
                 datasets: [{
                     data: cgpaData.map(d => d.count),
-                    backgroundColor: ['#ea580c', '#10b981', '#f59e0b', '#ef4444']
+                    backgroundColor: ['#27b7e8', '#56dfb3', '#5b8dff', '#ed7f92']
                 }]
             },
             options: { responsive: true, maintainAspectRatio: false }
-        });
+        }));
     }
 
     const ctx2 = document.getElementById('packageChart');
     if (ctx2) {
-        new Chart(ctx2, {
+        const existingChart = Chart.getChart(ctx2);
+        if (existingChart) existingChart.destroy();
+        state.dashboardCharts.push(new Chart(ctx2, {
             type: 'bar',
             data: {
                 labels: pkgData.map(d => d.range),
                 datasets: [{
                     label: 'Students Placed',
                     data: pkgData.map(d => d.count),
-                    backgroundColor: '#ea580c'
+                    backgroundColor: '#28bce8'
                 }]
             },
             options: { responsive: true, maintainAspectRatio: false }
-        });
+        }));
     }
 }
 
@@ -2342,6 +2614,7 @@ function renderFacultySelfService(p) {
 
 // 5. PLACEMENTS HUB VIEW
 function renderPlacementsHub() {
+    const metrics = state.metrics ? state.metrics.metrics : (state.publicTwin ? state.publicTwin.metrics : {});
     return `
         <div class="space-y-6">
             <div class="bg-white p-6 rounded-2xl border border-stone-200 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -2352,42 +2625,15 @@ function renderPlacementsHub() {
                     <p class="text-xs text-slate-500 mt-1">Verified placement highlights & recruitment records.</p>
                 </div>
             </div>
-
-            <div class="bg-white rounded-2xl border border-stone-200 p-6 shadow-2xs overflow-x-auto text-xs">
-                <table class="w-full text-left">
-                    <thead class="bg-stone-50 font-bold border-b">
-                        <tr>
-                            <th class="p-3">Student Name</th>
-                            <th class="p-3">USN</th>
-                            <th class="p-3">Company</th>
-                            <th class="p-3">Job Role</th>
-                            <th class="p-3">Package (LPA)</th>
-                        </tr>
-                    </thead>
-                    <tbody class="divide-y text-slate-700">
-                        <tr class="bg-orange-50/40">
-                            <td class="p-3 font-bold text-bec-orange">Mr. Suryaditya</td>
-                            <td class="p-3 font-mono">2BA22AI055</td>
-                            <td class="p-3 font-bold">Palo Alto Networks</td>
-                            <td class="p-3">Software Engineer</td>
-                            <td class="p-3 font-extrabold text-emerald-700 text-sm">37.0 LPA</td>
-                        </tr>
-                        <tr>
-                            <td class="p-3 font-bold">Rahul Sharma</td>
-                            <td class="p-3 font-mono">2BA22AI042</td>
-                            <td class="p-3 font-semibold">Bosch Global Software</td>
-                            <td class="p-3">AI & Robotics Engineer</td>
-                            <td class="p-3 font-bold">9.5 LPA</td>
-                        </tr>
-                        <tr>
-                            <td class="p-3 font-bold">Priya Kulkarni</td>
-                            <td class="p-3 font-mono">2BA22AI038</td>
-                            <td class="p-3 font-semibold">Infosys Limited</td>
-                            <td class="p-3">Specialist Programmer - AI</td>
-                            <td class="p-3 font-bold">9.5 LPA</td>
-                        </tr>
-                    </tbody>
-                </table>
+            <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+                <div class="bg-white p-5 rounded-2xl border border-stone-200"><div class="text-[10px] uppercase font-bold text-slate-500">Verified placements</div><div class="text-2xl font-extrabold mt-2">${metrics.verified_placements ?? '—'}</div></div>
+                <div class="bg-white p-5 rounded-2xl border border-stone-200"><div class="text-[10px] uppercase font-bold text-slate-500">Final-year rate</div><div class="text-2xl font-extrabold mt-2">${metrics.placement_pct == null ? '—' : `${metrics.placement_pct}%`}</div></div>
+                <div class="bg-white p-5 rounded-2xl border border-stone-200"><div class="text-[10px] uppercase font-bold text-slate-500">Average package</div><div class="text-2xl font-extrabold mt-2">${metrics.average_package_lpa == null ? '—' : `${metrics.average_package_lpa} LPA`}</div></div>
+                <div class="bg-white p-5 rounded-2xl border border-stone-200"><div class="text-[10px] uppercase font-bold text-slate-500">Students preparing</div><div class="text-2xl font-extrabold mt-2">${metrics.final_year_students == null || metrics.placed_final_year_students == null ? '—' : Math.max(0, metrics.final_year_students - metrics.placed_final_year_students)}</div></div>
+            </div>
+            <div class="bg-white p-6 rounded-2xl border border-stone-200 text-xs text-slate-600">
+                <i class="fa-solid fa-shield-halved text-cyan-600 mr-2"></i>
+                Individual student names, USNs, company offers, and packages are visible only in authorized student and HOD/faculty workflows. This dashboard presents aggregate verified outcomes.
             </div>
         </div>
     `;
@@ -2474,8 +2720,56 @@ function renderAIReportStudio() {
             <div id="aiReportOutput" class="bg-white p-6 rounded-2xl border border-stone-200 text-xs text-slate-500 text-center py-12">
                 Select report generation above...
             </div>
+            <section class="bg-white p-6 rounded-2xl border border-stone-200 shadow-sm space-y-4">
+                <div>
+                    <h3 class="text-base font-bold text-slate-900"><i class="fa-solid fa-comments text-bec-orange mr-2"></i>AIML Department Digital Twin Assistant</h3>
+                    <p class="text-xs text-slate-500 mt-1">Ask about department aggregates; answers are computed from current database records. HOD and Faculty only.</p>
+                </div>
+                <div id="aiAssistantMessages" class="min-h-20 max-h-72 overflow-y-auto rounded-xl border border-stone-200 bg-stone-50 p-3 space-y-3" aria-live="polite">
+                    <div class="text-xs text-slate-500">Try: “What is the department placement percentage?” or “Show semester CGPA analysis.”</div>
+                </div>
+                <form onsubmit="askDigitalTwinAssistant(event)" class="flex flex-col gap-2 sm:flex-row">
+                    <input id="aiAssistantQuestion" type="text" required maxlength="500" placeholder="Ask a question about department records…" class="min-w-0 flex-1 rounded-lg border border-stone-300 px-3 py-2 text-xs focus:border-bec-orange focus:outline-none">
+                    <button class="bg-bec-navy hover:bg-slate-800 text-white rounded-lg px-4 py-2 text-xs font-bold" type="submit"><i class="fa-solid fa-paper-plane mr-1"></i> Ask assistant</button>
+                </form>
+            </section>
         </div>
     `;
+}
+
+async function askDigitalTwinAssistant(event) {
+    event.preventDefault();
+    const input = document.getElementById('aiAssistantQuestion');
+    const messages = document.getElementById('aiAssistantMessages');
+    if (!input || !messages || !input.value.trim()) return;
+
+    const question = input.value.trim();
+    input.disabled = true;
+    messages.insertAdjacentHTML('beforeend', `
+        <div class="rounded-lg bg-white p-3 text-xs text-slate-700"><strong>You:</strong> ${escapeTwinText(question)}</div>
+        <div class="rounded-lg bg-slate-900 p-3 text-xs text-cyan-100" data-assistant-pending="true"><i class="fa-solid fa-spinner fa-spin mr-2"></i>Checking current records…</div>
+    `);
+    messages.scrollTop = messages.scrollHeight;
+    try {
+        const result = await apiCall('/ai/assistant', 'POST', { question });
+        const pending = messages.querySelector('[data-assistant-pending="true"]');
+        if (pending) {
+            pending.removeAttribute('data-assistant-pending');
+            pending.textContent = `Digital Twin Assistant: ${result.answer}`;
+            const source = document.createElement('div');
+            source.className = 'mt-2 text-[10px] text-cyan-300';
+            source.textContent = `Source: ${result.source} · synchronized ${new Date(result.synchronization.last_synchronized_at).toLocaleTimeString()}`;
+            pending.appendChild(source);
+        }
+    } catch (error) {
+        const pending = messages.querySelector('[data-assistant-pending="true"]');
+        if (pending) pending.textContent = `Unable to answer: ${error.message}`;
+    } finally {
+        input.disabled = false;
+        input.value = '';
+        input.focus();
+        messages.scrollTop = messages.scrollHeight;
+    }
 }
 
 async function generateAIDeptReport() {
@@ -2489,18 +2783,82 @@ async function generateAIDeptReport() {
             out.innerHTML = `
                 <div class="space-y-4 text-left">
                     <div class="flex items-center justify-between border-b pb-3">
-                        <h3 class="text-base font-bold text-slate-900">AIML Department Executive Summary Report</h3>
-                        <a href="/api/pdf/department-report" target="_blank" class="bg-rose-600 text-white text-xs font-bold px-3 py-1.5 rounded-lg shadow">
-                            <i class="fa-solid fa-file-pdf mr-1"></i> Export Official PDF Report
-                        </a>
+                        <div>
+                            <h3 class="text-base font-bold text-slate-900">AIML Department Executive Summary Report</h3>
+                            <div class="mt-1 text-[10px] text-slate-500">Generated ${escapeTwinText(new Date(r.generated_at).toLocaleString())} · database snapshot ${escapeTwinText(new Date(r.synchronization.last_synchronized_at).toLocaleString())}</div>
+                        </div>
+                        <button onclick="downloadDepartmentReport(this)" class="bg-rose-600 text-white text-xs font-bold px-3 py-1.5 rounded-lg shadow">
+                            <i class="fa-solid fa-file-pdf mr-1"></i> Download Updated PDF
+                        </button>
                     </div>
                     <div class="p-4 bg-stone-50 rounded-xl border text-xs text-slate-700">
-                        ${r.executive_summary}
+                        <div class="font-bold mb-2">Verified database statistics</div>
+                        <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+                            <div><div class="text-slate-500">Students</div><strong>${r.actual_statistics.total_students}</strong></div>
+                            <div><div class="text-slate-500">Faculty</div><strong>${r.actual_statistics.total_faculty}</strong></div>
+                            <div><div class="text-slate-500">Average CGPA</div><strong>${r.actual_statistics.avg_cgpa ?? 'Not available'}</strong></div>
+                            <div><div class="text-slate-500">Attendance</div><strong>${r.actual_statistics.average_attendance_pct == null ? 'Not available' : `${r.actual_statistics.average_attendance_pct}%`}</strong></div>
+                            <div><div class="text-slate-500">Verified placements</div><strong>${r.actual_statistics.verified_placements}</strong></div>
+                            <div><div class="text-slate-500">Final-year placement rate</div><strong>${r.actual_statistics.placement_pct == null ? 'Not available' : `${r.actual_statistics.placement_pct}%`}</strong></div>
+                            <div><div class="text-slate-500">Verified events</div><strong>${r.actual_statistics.total_events}</strong></div>
+                            <div><div class="text-slate-500">Faculty publications</div><strong>${r.actual_statistics.faculty_publications}</strong></div>
+                        </div>
+                        <div class="mt-4 font-bold">Observations</div>
+                        <ul class="mt-1 list-disc pl-5">${r.observations.map(item => `<li>${escapeTwinText(item)}</li>`).join('')}</ul>
+                        <div class="mt-3 font-bold">Recommendations</div>
+                        <ul class="mt-1 list-disc pl-5">${r.recommendations.map(item => `<li>${escapeTwinText(item)}</li>`).join('')}</ul>
+                        <div class="mt-3 text-[10px] text-slate-500">Narrative source: ${escapeTwinText(r.narrative_source)} · ${escapeTwinText(r.reporting_period)}</div>
                     </div>
                 </div>
             `;
         }
     } catch (err) { showToast(err.message, 'error'); }
+}
+
+async function downloadDepartmentReport(button) {
+    if (!state.token) {
+        showToast('Sign in with an HOD or Faculty account to download the department report.', 'error');
+        return;
+    }
+
+    const originalContent = button.innerHTML;
+    button.disabled = true;
+    button.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i> Preparing report…';
+    try {
+        const response = await fetch('/api/pdf/department-report', {
+            headers: { Authorization: `Bearer ${state.token}` }
+        });
+        if (!response.ok) {
+            const contentType = response.headers.get('content-type') || '';
+            let message = `Unable to download department report (${response.status}).`;
+            if (contentType.includes('application/json')) {
+                const error = await response.json();
+                message = error.error || message;
+            }
+            throw new Error(message);
+        }
+
+        const contentType = response.headers.get('content-type') || '';
+        if (!contentType.includes('application/pdf')) {
+            throw new Error('The report service returned an unexpected file type.');
+        }
+
+        const reportBlob = await response.blob();
+        const downloadUrl = URL.createObjectURL(reportBlob);
+        const link = document.createElement('a');
+        link.href = downloadUrl;
+        link.download = 'BEC_AIML_Department_Executive_Report.pdf';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+        showToast('Updated department report downloaded.', 'success');
+    } catch (error) {
+        showToast(error.message, 'error');
+    } finally {
+        button.disabled = false;
+        button.innerHTML = originalContent;
+    }
 }
 
 // 11. EARLY STUDENT SUPPORT SYSTEM VIEW

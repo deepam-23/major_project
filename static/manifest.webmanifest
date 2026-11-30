@@ -1,0 +1,9 @@
+{
+  "name": "AIML Department Digital Twin",
+  "short_name": "AIML Twin",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#020c18",
+  "theme_color": "#020c18",
+  "description": "AIML department digital twin and student operations portal"
+}
